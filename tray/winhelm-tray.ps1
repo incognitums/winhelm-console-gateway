@@ -46,7 +46,10 @@ $script:Paths = @{
     StartCorePs1  = Join-Path $script:Root 'start-core.ps1'
     StopCorePs1   = Join-Path $script:Root 'stop-core.ps1'
 
-    IngressDir    = $script:Root
+    BridgesPid      = Join-Path $script:Root 'bridges.pid'
+    StartBridgesPs1 = Join-Path $script:Root 'start-bridges.ps1'
+
+    IngressDir    = Join-Path $script:Root '.'
     IngressExe    = ''
 }
 $script:Paths.IngressPid = Join-Path $script:Paths.IngressDir 'ingress.pid'
@@ -164,13 +167,74 @@ function Stop-Gateway {
     "Gateway stopped (PID $($p.Id))"
 }
 
+function Get-ConfiguredBridges {
+    try {
+        if (-not (Test-Path -LiteralPath $script:Paths.GatewayConfig)) { return @() }
+        $cfg = Get-Content -LiteralPath $script:Paths.GatewayConfig -Raw | ConvertFrom-Json
+        return @($cfg.localBridges | Where-Object { $_ -and $_.enabled -ne $false -and [int]$_.listenPort -gt 0 })
+    } catch {
+        return @()
+    }
+}
+
+function Test-BridgesProcess {
+    $p = Get-ProcInfo -PidFile $script:Paths.BridgesPid
+    if (-not $p) { return $null }
+    if ($p.Name -notmatch '^node(\.exe)?$') { return $null }
+    if ($p.CommandLine -notmatch 'local-bridges\.mjs') { return $null }
+    $p
+}
+
+function Start-Bridges {
+    $bridges = Get-ConfiguredBridges
+    if ($bridges.Count -eq 0) { return '' }
+    if (Test-BridgesProcess) { return 'Bridges already running' }
+    if (-not (Test-Path -LiteralPath $script:Paths.StartBridgesPs1)) { return '' }
+    Start-Process -FilePath 'powershell.exe' `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:Paths.StartBridgesPs1) `
+        -WorkingDirectory $script:Root `
+        -WindowStyle Hidden
+    "Starting local bridges..."
+}
+
+function Stop-Bridges {
+    $p = Test-BridgesProcess
+    if (-not $p) { return '' }
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $script:Paths.BridgesPid -Force -ErrorAction SilentlyContinue
+    "Bridges stopped (PID $($p.Id))"
+}
+
+function Get-AutoStartVbsPath {
+    Join-Path ([Environment]::GetFolderPath('Startup')) 'WinHelm AutoStart.vbs'
+}
+
+function Toggle-AutoStart {
+    $vbsPath = Get-AutoStartVbsPath
+    if (Test-Path -LiteralPath $vbsPath) {
+        Remove-Item -LiteralPath $vbsPath -Force -ErrorAction SilentlyContinue
+        return 'Auto-Start on Windows Login: OFF'
+    }
+    $content = @(
+        'Set WshShell = CreateObject("WScript.Shell")',
+        ('WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & "{0}" & """", 0, True' -f $script:Paths.StartCorePs1),
+        ('WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & "{0}" & """", 0, True' -f (Join-Path $script:Root 'start-gateway.ps1')),
+        ('WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & "{0}" & """", 0, True' -f $script:Paths.StartBridgesPs1),
+        ('WshShell.Run "wscript.exe """ & "{0}" & """", 0, False' -f (Join-Path $script:Paths.TrayDir 'launch-tray.vbs'))
+    ) -join "`r`n"
+    Set-Content -LiteralPath $vbsPath -Value $content -Encoding ascii
+    'Auto-Start on Windows Login: ON'
+}
+
 function Start-AllServices {
     Start-Core | Out-Null
     Start-Gateway | Out-Null
+    Start-Bridges | Out-Null
     "Starting all services..."
 }
 
 function Stop-AllServices {
+    Stop-Bridges | Out-Null
     Stop-Gateway | Out-Null
     Stop-Core | Out-Null
     "Stopping all services..."
@@ -519,6 +583,11 @@ $script:GrantItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $script:GrantItem.Enabled = $false
 [void]$script:Menu.Items.Add($script:GrantItem)
 
+$script:BridgeItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:BridgeItem.Enabled = $false
+$script:BridgeItem.Visible = $false
+[void]$script:Menu.Items.Add($script:BridgeItem)
+
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $script:MiStartAll = New-Object System.Windows.Forms.ToolStripMenuItem '🚀 Start All Services (Core + Gateway)'
@@ -653,6 +722,11 @@ $script:MiLogs.Add_Click({
 })
 [void]$script:Menu.Items.Add($script:MiLogs)
 
+$script:MiAutoStart = New-Object System.Windows.Forms.ToolStripMenuItem 'Auto-Start on Windows Login'
+$script:MiAutoStart.CheckOnClick = $false
+$script:MiAutoStart.Add_Click({ Invoke-Action (Toggle-AutoStart) })
+[void]$script:Menu.Items.Add($script:MiAutoStart)
+
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $script:MiExit = New-Object System.Windows.Forms.ToolStripMenuItem 'Exit tray (leaves services as they are)'
@@ -714,6 +788,21 @@ function Update-Ui {
         }
     } catch { }
     $script:GrantItem.Text = $grantText
+
+    $bridges = Get-ConfiguredBridges
+    if ($bridges.Count -gt 0) {
+        $brProc = Test-BridgesProcess
+        $brNames = ($bridges | ForEach-Object {
+            $n = if ($_.name) { $_.name } else { $_.listenPort }
+            "$n`:$($_.listenPort)"
+        }) -join ', '
+        $script:BridgeItem.Text = "Bridges: $brNames ($(if ($brProc) { 'ON' } else { 'off' }))"
+        $script:BridgeItem.Visible = $true
+    } else {
+        $script:BridgeItem.Visible = $false
+    }
+
+    $script:MiAutoStart.Checked = Test-Path -LiteralPath (Get-AutoStartVbsPath)
 
     $script:MiStartCore.Enabled = -not $core
     $script:MiStopCore.Enabled = [bool]$core

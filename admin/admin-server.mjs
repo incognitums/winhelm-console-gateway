@@ -1051,20 +1051,198 @@ async function handleApi(req, res, url) {
     return json(res, resGw.ok ? 200 : 500, resGw);
   }
 
+  async function stopBridgesProcess() {
+    const pidPath = path.join(ROOT, "bridges.pid");
+    let stopped = false;
+    if (existsSync(pidPath)) {
+      const raw = (await readFile(pidPath, "utf8").catch(() => "")).trim();
+      if (/^\d+$/.test(raw)) {
+        const pid = Number(raw);
+        await new Promise((resolve) => {
+          const ps = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'local-bridges\\.mjs') { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue }`;
+          const c = spawn("powershell.exe", ["-NoProfile", "-Command", ps], { windowsHide: true });
+          c.on("exit", () => resolve());
+          c.on("error", () => resolve());
+        });
+        stopped = true;
+      }
+      const { unlink } = await import("node:fs/promises");
+      await unlink(pidPath).catch(() => {});
+    }
+    return { ok: true, stopped };
+  }
+
+  async function startBridgesProcess() {
+    const cfg = await loadConfig();
+    const enabledBridges = Array.isArray(cfg.localBridges)
+      ? cfg.localBridges.filter((b) => b && b.enabled !== false && Number(b.listenPort) > 0)
+      : [];
+    if (enabledBridges.length === 0) {
+      return { ok: true, skipped: true };
+    }
+    const script = path.join(ROOT, "start-bridges.ps1");
+    if (!existsSync(script)) return { ok: false, error: "start-bridges.ps1 not found" };
+    return new Promise((resolve) => {
+      const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], {
+        cwd: ROOT,
+        windowsHide: true,
+      });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d.toString("utf8")));
+      child.stderr.on("data", (d) => (err += d.toString("utf8")));
+      child.on("error", (e) => resolve({ ok: false, error: e.message }));
+      child.on("exit", (code) => resolve({ ok: code === 0, out: out.trim(), err: err.trim() }));
+    });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/all/start") {
     const resCore = await startCoreProcess();
     const resGw = await restartGateway();
-    return json(res, 200, { core: resCore, gateway: resGw });
+    const resBridges = await startBridgesProcess();
+    return json(res, 200, { core: resCore, gateway: resGw, bridges: resBridges });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/start") {
+    const resBr = await startBridgesProcess();
+    return json(res, resBr.ok ? 200 : 500, resBr);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/stop") {
+    const resBr = await stopBridgesProcess();
+    return json(res, 200, resBr);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/restart") {
+    await stopBridgesProcess();
+    const resBr = await startBridgesProcess();
+    return json(res, resBr.ok ? 200 : 500, resBr);
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/toggle") {
+    const body = await readJsonBody(req);
+    const name = String(body?.name || "").trim();
+    const enabled = Boolean(body?.enabled);
+    if (!name) return json(res, 400, { ok: false, error: "bridge name is required" });
+    const cfg = await loadConfig();
+    const list = Array.isArray(cfg.localBridges) ? cfg.localBridges : [];
+    const target = list.find((b) => String(b?.name || "") === name);
+    if (!target) return json(res, 404, { ok: false, error: `bridge '${name}' not found in config.json` });
+    target.enabled = enabled;
+    await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+    if (!enabled && Number(target.tailscaleServePort) > 0) {
+      await new Promise((resolve) => {
+        const c = spawn("tailscale", ["serve", `--https=${Number(target.tailscaleServePort)}`, "off"], { windowsHide: true });
+        c.on("exit", () => resolve());
+        c.on("error", () => resolve());
+      });
+    }
+    await stopBridgesProcess();
+    const resBr = await startBridgesProcess();
+    return json(res, 200, { ok: true, name, enabled, bridges: resBr });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/save") {
+    const body = await readJsonBody(req);
+    const name = String(body?.name || "").trim();
+    const type = body?.type === "stdio" ? "stdio" : "http";
+    const listenPort = Number(body?.listenPort || 0);
+    const tsPort = Number(body?.tailscaleServePort || 0) || null;
+    if (!name || !/^[a-zA-Z0-9_-]+$/.test(name)) {
+      return json(res, 400, { ok: false, error: "invalid bridge name (use a-z, 0-9, -, _)" });
+    }
+    if (!Number.isInteger(listenPort) || listenPort < 1024 || listenPort > 65535) {
+      return json(res, 400, { ok: false, error: "listenPort must be between 1024 and 65535" });
+    }
+
+    const entry = { name, listenPort, enabled: body?.enabled !== false };
+    if (tsPort) {
+      if (!Number.isInteger(tsPort) || tsPort < 1024 || tsPort > 65535) {
+        return json(res, 400, { ok: false, error: "tailscaleServePort must be between 1024 and 65535" });
+      }
+      entry.tailscaleServePort = tsPort;
+    }
+
+    if (type === "stdio") {
+      let command = String(body?.command || "").trim();
+      const args = Array.isArray(body?.args)
+        ? body.args.map((a) => String(a).trim()).filter(Boolean)
+        : String(body?.args || "").trim().split(/\s+/).filter(Boolean);
+      if (!command && name === "browse") {
+        const localBrowse = path.join(os.homedir(), ".local", "bin", "browse.exe");
+        command = existsSync(localBrowse) ? localBrowse : "browse.exe";
+      }
+      if (!command) return json(res, 400, { ok: false, error: "command is required for stdio bridge" });
+      entry.type = "stdio";
+      entry.command = command;
+      entry.args = args;
+    } else {
+      const targetExePath = String(body?.targetExePath || "").trim();
+      const targetPort = Number(body?.targetPort || 0);
+      if (targetExePath) entry.targetExePath = targetExePath;
+      else if (Number.isInteger(targetPort) && targetPort > 0 && targetPort <= 65535) entry.targetPort = targetPort;
+      else return json(res, 400, { ok: false, error: "targetExePath or targetPort is required for http bridge" });
+      entry.rewriteHost = body?.rewriteHost !== false;
+    }
+
+    const cfg = await loadConfig();
+    if (!Array.isArray(cfg.localBridges)) cfg.localBridges = [];
+    const idx = cfg.localBridges.findIndex((b) => String(b?.name || "") === name);
+    if (idx >= 0) cfg.localBridges[idx] = entry;
+    else cfg.localBridges.push(entry);
+    await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+
+    await stopBridgesProcess();
+    const resBr = await startBridgesProcess();
+    return json(res, 200, { ok: true, bridge: entry, bridges: resBr });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/delete") {
+    const body = await readJsonBody(req);
+    const name = String(body?.name || "").trim();
+    if (!name) return json(res, 400, { ok: false, error: "bridge name is required" });
+    const cfg = await loadConfig();
+    const list = Array.isArray(cfg.localBridges) ? cfg.localBridges : [];
+    const target = list.find((b) => String(b?.name || "") === name);
+    if (!target) return json(res, 404, { ok: false, error: `bridge '${name}' not found` });
+    cfg.localBridges = list.filter((b) => String(b?.name || "") !== name);
+    await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+    if (Number(target.tailscaleServePort) > 0) {
+      await new Promise((resolve) => {
+        const c = spawn("tailscale", ["serve", `--https=${Number(target.tailscaleServePort)}`, "off"], { windowsHide: true });
+        c.on("exit", () => resolve());
+        c.on("error", () => resolve());
+      });
+    }
+    await stopBridgesProcess();
+    const resBr = await startBridgesProcess();
+    return json(res, 200, { ok: true, name, bridges: resBr });
   }
 
   if (req.method === "GET" && url.pathname === "/api/services") {
     const cfg = await loadConfig();
     const corePort = (() => { try { return Number(new URL(cfg.upstreamUrl).port || 18790); } catch { return 18790; } })();
     const gwPort = Number(cfg.listenPort || 18788);
-    const [coreUp, gwUp, funnelStatus] = await Promise.all([
+    const bridgeConfigs = Array.isArray(cfg.localBridges) ? cfg.localBridges : [];
+    const [coreUp, gwUp, funnelStatus, bridgeStates] = await Promise.all([
       portListening(corePort),
       portListening(gwPort),
       getFunnelStatus(),
+      Promise.all(
+        bridgeConfigs.map(async (b) => {
+          const listenPort = Number(b?.listenPort || 0);
+          const running = listenPort > 0 ? await portListening(listenPort) : false;
+          return {
+            name: String(b?.name || `bridge-${listenPort}`),
+            type: b?.type === "stdio" || b?.command ? "stdio" : "http",
+            listenPort,
+            tailscaleServePort: Number(b?.tailscaleServePort || 0) || null,
+            enabled: b?.enabled !== false,
+            running,
+            target: b?.command ? `${b.command} ${(b.args || []).join(" ")}`.trim() : (b?.targetExePath || (b?.targetPort ? `127.0.0.1:${b.targetPort}` : "")),
+          };
+        })
+      ),
     ]);
     let gwHealth = null;
     if (gwUp) {
@@ -1083,6 +1261,7 @@ async function handleApi(req, res, url) {
       admin: { running: true, pid: process.pid, port: PORT },
       funnel: { configured: Boolean(cfg.oauth?.authority), active: funnelStatus.active, available: funnelStatus.available, authority: cfg.oauth?.authority ?? "", baseUrl: cfg.baseUrl ?? "" },
       startup: { enabled: existsSync(getStartupLinkPath()), path: getStartupLinkPath() },
+      bridges: bridgeStates,
     });
   }
 

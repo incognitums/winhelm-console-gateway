@@ -731,6 +731,67 @@
         </div>
         <div class="kv-list" id="svc-list"></div>
       </div>
+
+      <div class="panel" id="bridges-panel">
+        <div class="panel-head">
+          <div class="panel-title" id="bridges-title">🧩 ส่วนขยาย &amp; Local MCP Bridges (Extensions)</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-xs primary" onclick="quickAddBrowse()" id="btn-quick-browse">🌐 + OpenCode Browse</button>
+            <button class="btn-xs" onclick="toggleBridgeForm()" id="btn-add-bridge">➕ Add Bridge</button>
+            <button class="btn-xs success" onclick="bridgesAction('start')">▶️ Start Bridges</button>
+            <button class="btn-xs" onclick="bridgesAction('restart')">🔄 Restart</button>
+            <button class="btn-xs danger-outline" onclick="bridgesAction('stop')">⏹️ Stop</button>
+          </div>
+        </div>
+        <div id="bridge-form" style="display:none;padding:12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--line);background:var(--code)">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:10px">
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Name (e.g. browse)</label>
+              <input id="br-name" class="input" placeholder="browse" style="width:100%">
+            </div>
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Type</label>
+              <select id="br-type" class="input" style="width:100%" onchange="onBridgeTypeChange()">
+                <option value="stdio">stdio → HTTP MCP</option>
+                <option value="http">HTTP Proxy (auto-port / port)</option>
+              </select>
+            </div>
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Local Listen Port</label>
+              <input id="br-listen" class="input" type="number" placeholder="19989" style="width:100%">
+            </div>
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Tailscale Serve Port (optional)</label>
+              <input id="br-ts" class="input" type="number" placeholder="8445" style="width:100%">
+            </div>
+          </div>
+          <div id="br-stdio-fields" style="display:grid;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:10px">
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Command / Executable</label>
+              <input id="br-cmd" class="input" placeholder="browse.exe" style="width:100%">
+            </div>
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Args (space-separated)</label>
+              <input id="br-args" class="input" placeholder="mcp" style="width:100%">
+            </div>
+          </div>
+          <div id="br-http-fields" style="display:none;grid-template-columns:2fr 1fr;gap:10px;margin-bottom:10px">
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Target .exe Path (auto-detect port)</label>
+              <input id="br-exe" class="input" placeholder="C:\path\to\app.exe" style="width:100%">
+            </div>
+            <div>
+              <label class="sub" style="display:block;margin-bottom:4px">Or Fixed Target Port</label>
+              <input id="br-tport" class="input" type="number" placeholder="64464" style="width:100%">
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end">
+            <button class="btn-xs" onclick="toggleBridgeForm(false)">Cancel</button>
+            <button class="btn-xs primary" onclick="saveBridge()">💾 Save &amp; Start</button>
+          </div>
+        </div>
+        <div class="kv-list" id="bridges-list"></div>
+      </div>
     </section>
 
     <!-- TAB 5: Live Logs (Full View) -->
@@ -1718,6 +1779,40 @@ async function loadServices() {
           <span class="badge badge-ok">Running</span>
         </div>
       </div>`;
+
+    const bridges = Array.isArray(s.bridges) ? s.bridges : [];
+    const brPanel = el('bridges-panel');
+    brPanel.style.display = '';
+    el('bridges-title').textContent = t('🧩 ส่วนขยาย & Local MCP Bridges (Extensions)', '🧩 Extensions & Local MCP Bridges');
+    const hasBrowse = bridges.some((b) => b.name === 'browse');
+    if (el('btn-quick-browse')) el('btn-quick-browse').style.display = hasBrowse ? 'none' : '';
+    if (bridges.length > 0) {
+      el('bridges-list').innerHTML = bridges.map((b) => {
+        const statusBadge = !b.enabled
+          ? `<span class="badge">${t('ปิดใช้งาน', 'Disabled')}</span>`
+          : (b.running
+              ? `<span class="badge badge-ok">Online</span>`
+              : `<span class="badge badge-deny">Offline</span>`);
+        const tsText = b.tailscaleServePort ? ` · Tailscale :${b.tailscaleServePort} (tailnet)` : '';
+        const typeLabel = b.type === 'stdio' ? 'stdio → HTTP MCP' : 'HTTP Proxy (auto-port)';
+        return `
+          <div class="kv-row">
+            <div class="kv-info">
+              <span class="kv-key">${esc(b.name)} ${statusBadge}</span>
+              <span class="kv-val">http://127.0.0.1:${b.listenPort}/mcp${esc(tsText)} <span class="sub">(${esc(typeLabel)} · ${esc(b.target)})</span></span>
+            </div>
+            <div class="kv-actions">
+              ${b.enabled
+                ? `<button class="btn-xs danger-outline" onclick="toggleBridge('${esc(b.name)}', false)">${t('🔌 ปิดใช้งาน', '🔌 Disable')}</button>`
+                : `<button class="btn-xs primary" onclick="toggleBridge('${esc(b.name)}', true)">${t('⚡ เปิดใช้งาน', '⚡ Enable')}</button>`}
+              <button class="btn-xs danger-outline" onclick="deleteBridge('${esc(b.name)}')" title="Remove">🗑️</button>
+            </div>
+          </div>`;
+      }).join('');
+    } else {
+      el('bridges-list').innerHTML = `<div class="sub">${t('ยังไม่มี Extension / Local Bridge — กด "+ OpenCode Browse" หรือ "➕ Add Bridge" เพื่อเพิ่มได้ทันทีโดยไม่ต้องแก้ไฟล์ JSON', 'No Local Bridges configured yet — click "+ OpenCode Browse" or "➕ Add Bridge" above to add one.')}</div>`;
+    }
+
     await loadLogs();
   } catch (err) { show('err', 'โหลดสถานะ Services ไม่สำเร็จ: ' + err.message); }
 }
@@ -1752,6 +1847,75 @@ async function toggleStartup(enabled) {
   try {
     await api('/api/startup', { method: 'POST', body: JSON.stringify({ enabled }) });
     show('ok', enabled ? 'ตั้งค่าเปิดอัตโนมัติพร้อม Windows เรียบร้อยแล้ว' : 'ปิดการเปิดอัตโนมัติพร้อม Windows แล้ว');
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+async function bridgesAction(action) {
+  show('ok', `กำลังสั่ง ${action} Local Bridges...`);
+  try {
+    await api(`/api/bridges/${action}`, { method: 'POST', body: '{}' });
+    show('ok', `ดำเนินการ ${action} Local Bridges เรียบร้อยแล้ว`);
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+async function toggleBridge(name, enabled) {
+  show('ok', `กำลัง${enabled ? 'เปิด' : 'ปิด'}ใช้งาน ${name}...`);
+  try {
+    await api('/api/bridges/toggle', { method: 'POST', body: JSON.stringify({ name, enabled }) });
+    show('ok', `${enabled ? 'เปิด' : 'ปิด'}ใช้งาน ${name} เรียบร้อยแล้ว`);
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+function toggleBridgeForm(force) {
+  const f = el('bridge-form');
+  f.style.display = typeof force === 'boolean' ? (force ? '' : 'none') : (f.style.display === 'none' ? '' : 'none');
+}
+
+function onBridgeTypeChange() {
+  const isStdio = el('br-type').value === 'stdio';
+  el('br-stdio-fields').style.display = isStdio ? 'grid' : 'none';
+  el('br-http-fields').style.display = isStdio ? 'none' : 'grid';
+}
+
+async function quickAddBrowse() {
+  show('ok', 'กำลังเพิ่ม OpenCode Browse...');
+  try {
+    await api('/api/bridges/save', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'browse', type: 'stdio', listenPort: 19989, tailscaleServePort: 8445, args: ['mcp'] }),
+    });
+    show('ok', 'เพิ่มและเปิดใช้งาน OpenCode Browse (19989 / Tailscale :8445) เรียบร้อยแล้ว');
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+async function saveBridge() {
+  const payload = {
+    name: el('br-name').value.trim(),
+    type: el('br-type').value,
+    listenPort: Number(el('br-listen').value || 0),
+    tailscaleServePort: Number(el('br-ts').value || 0) || null,
+    command: el('br-cmd').value.trim(),
+    args: el('br-args').value.trim(),
+    targetExePath: el('br-exe').value.trim(),
+    targetPort: Number(el('br-tport').value || 0) || null,
+  };
+  try {
+    await api('/api/bridges/save', { method: 'POST', body: JSON.stringify(payload) });
+    toggleBridgeForm(false);
+    show('ok', `บันทึกและเริ่มใช้งาน ${payload.name} เรียบร้อยแล้ว`);
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+async function deleteBridge(name) {
+  if (!confirm(`ต้องการลบ Bridge "${name}" ออกจาก config.json ใช่ไหม?`)) return;
+  try {
+    await api('/api/bridges/delete', { method: 'POST', body: JSON.stringify({ name }) });
+    show('ok', `ลบ ${name} เรียบร้อยแล้ว`);
     await loadServices();
   } catch (err) { show('err', err.message); }
 }

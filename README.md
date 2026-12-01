@@ -60,6 +60,7 @@ Built with **100% Node.js Standard Library** (zero external npm dependencies), c
 - **Recommended (via Tray):** Double-click **`WinHelm Tray.lnk`** (or `start-tray.cmd`), then right-click the WinHelm tray icon → **Open Control Console**.
 - **Console Only:** Run `.\start-console.ps1` (opens a 1280×900 Edge App window using a single-use launch ticket).
 - **Gateway / Core Only:** Run `.\start-gateway.ps1` / `.\start-core.ps1`, or click **`🚀 Start All Services`** inside the Console.
+- **Extensions & Local MCP Bridges (Optional):** Expose `stdio` MCP tools (e.g., [OpenCode Browse](https://opencode.ai/product/browse)) or localhost-only desktop MCP apps (e.g., `lnwjud`) over your private Tailnet from **Services Control (`#services`)** — see [docs/LOCAL_BRIDGES.md](docs/LOCAL_BRIDGES.md).
 
 ---
 

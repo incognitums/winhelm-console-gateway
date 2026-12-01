@@ -16,5 +16,6 @@
   },
   "allowQueryToken": false,
   "allowTools": [],
-  "denyTools": []
+  "denyTools": [],
+  "localBridges": []
 }
