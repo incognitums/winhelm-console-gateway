@@ -426,9 +426,49 @@ async function main() {
       const idx = state.registrationInvites.findIndex((i) => i.alias_name === alias);
       if (idx === -1) throw new Error(`invite "${alias}" not found`);
       const inv = state.registrationInvites[idx];
-      state.registrationReservations = state.registrationReservations.filter((r) => r.registration_invite_id !== inv.registration_invite_id);
+      if (inv.status !== "revoked") {
+        throw new Error(`invite "${alias}" must be revoked before deleting`);
+      }
+      const invId = inv.registration_invite_id;
+      const regIds = new Set(
+        (state.registeredInstallations ?? [])
+          .filter((r) => r.registration_invite_id === invId)
+          .map((r) => r.registration_id),
+      );
+      const bindingIds = new Set(
+        (state.installationBindings ?? [])
+          .filter((b) => b.registration_invite_id === invId || (b.registration_id && regIds.has(b.registration_id)))
+          .map((b) => b.binding_id),
+      );
+      const intentIds = new Set(
+        (state.bootstrapIntents ?? [])
+          .filter((bi) => bi.registration_invite_id === invId || (bi.binding_id && bindingIds.has(bi.binding_id)))
+          .map((bi) => bi.bootstrap_intent_id),
+      );
+
+      state.oauthGrants = (state.oauthGrants ?? []).filter(
+        (g) => !bindingIds.has(g.binding_id) && !intentIds.has(g.bootstrap_intent_id),
+      );
+      state.authorizationTransactions = (state.authorizationTransactions ?? []).filter(
+        (a) => !intentIds.has(a.bootstrap_intent_id) && !bindingIds.has(a.binding_id),
+      );
+      state.bootstrapIntents = (state.bootstrapIntents ?? []).filter(
+        (bi) => !intentIds.has(bi.bootstrap_intent_id),
+      );
+      state.registrationReservations = (state.registrationReservations ?? []).filter(
+        (r) => r.registration_invite_id !== invId && !bindingIds.has(r.binding_id),
+      );
+      state.enrollmentTransactions = (state.enrollmentTransactions ?? []).filter(
+        (e) => e.registration_invite_id !== invId && !bindingIds.has(e.binding_id),
+      );
+      state.installationBindings = (state.installationBindings ?? []).filter(
+        (b) => !bindingIds.has(b.binding_id),
+      );
+      state.registeredInstallations = (state.registeredInstallations ?? []).filter(
+        (r) => !regIds.has(r.registration_id),
+      );
       state.registrationInvites.splice(idx, 1);
-      return { alias, id: inv.registration_invite_id };
+      return { alias, id: invId, removed_bindings: bindingIds.size, removed_registrations: regIds.size };
     });
     const file = inviteFile(alias);
     if (existsSync(file)) {
