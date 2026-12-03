@@ -337,6 +337,13 @@ async function main() {
       const dpapi = existsSync(inviteFile(i.alias_name));
       const myBindings = (snap.installationBindings ?? []).filter((b) => b.registration_invite_id === i.registration_invite_id);
       const activeGrants = myBindings.filter((b) => activeGrantBindings.has(b.binding_id)).length;
+      const pendingIntents = (snap.bootstrapIntents ?? []).filter(
+        (bi) =>
+          bi.registration_invite_id === i.registration_invite_id &&
+          !bi.registration_id &&
+          ["code_issued", "installation_pending"].includes(bi.status),
+      );
+      const pendingClients = [...new Set(pendingIntents.map((bi) => bi.client_id).filter(Boolean))];
       const reserved = i.registrations_reserved ?? 0;
       const consumed = Math.max(i.quota_epoch_used, activeGrants);
       const pendingReserved = Math.max(0, reserved - activeGrants);
@@ -349,6 +356,8 @@ async function main() {
         used: consumed,
         max: i.quota_epoch_max,
         reserved: pendingReserved,
+        pending_count: pendingIntents.length,
+        pending_clients: pendingClients,
         active_grants: activeGrants,
         has_dpapi: dpapi,
         exhausted,

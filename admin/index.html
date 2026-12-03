@@ -620,6 +620,7 @@
         <button id="btn-release-all-stale" data-i18n="inv.releaseAll">🧹 ปลดการจองทั้งหมดที่ค้าง</button>
         <button id="btn-refresh-inv" data-i18n="inv.refresh">🔄 รีเฟรชตาราง</button>
       </div>
+      <div id="inv-pending-hint" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:10px;border:1px solid var(--warn);background:rgba(245,158,11,0.08);font-size:12.5px;line-height:1.5"></div>
 
       <div class="table-wrap">
         <table>
@@ -1336,7 +1337,26 @@ async function loadInvites() {
     el('inv-total').textContent = invites.length;
     el('inv-active').textContent = invites.reduce((s, i) => s + (i.active_grants || 0), 0);
     el('inv-usable').textContent = invites.filter(i => i.status === 'active' && !i.exhausted && i.has_dpapi).length;
-    el('inv-reserved').textContent = invites.reduce((s, i) => s + (i.reserved || 0), 0);
+    const totalReserved = invites.reduce((s, i) => s + (i.reserved || 0), 0);
+    const totalPending = invites.reduce((s, i) => s + (i.pending_count || 0), 0);
+    el('inv-reserved').textContent = totalReserved;
+    const relBtn = el('btn-release-all-stale');
+    if (relBtn) {
+      const baseLabel = t('🧹 ปลดการจองทั้งหมดที่ค้าง', '🧹 Release All Stale');
+      relBtn.textContent = totalReserved > 0 ? `${baseLabel} (${totalReserved})` : baseLabel;
+    }
+    const hintEl = el('inv-pending-hint');
+    if (hintEl) {
+      if (totalPending > 0 || totalReserved > 0) {
+        hintEl.style.display = '';
+        hintEl.innerHTML = t(
+          `💡 <b>พบ ${totalPending} session ค้างสถานะ Pending</b> (Reserved: ${totalReserved}) — หากเชื่อมต่อ Client เดิมซ้ำแล้วขึ้น <code>BOOTSTRAP_ACTIVATION_IN_PROGRESS</code> แนะนำให้กด <b>➕ สร้าง Invite ใหม่</b> หรือ <b>✏️ แก้ไข → รีเซ็ตการใช้งาน</b> (Invite เดิมที่เหลือโควตาจะใช้ได้เฉพาะ Client ID อื่นที่ไม่เคยใช้รหัสนี้มาก่อน)`,
+          `💡 <b>${totalPending} pending bootstrap session(s)</b> (Reserved: ${totalReserved}) — if reconnecting the same Client ID returns <code>BOOTSTRAP_ACTIVATION_IN_PROGRESS</code>, click <b>+ New Invite</b> for a fresh code (remaining quota on an existing invite only works for a different Client ID) or click <b>Release All Stale</b> if reserved > 0.`
+        );
+      } else {
+        hintEl.style.display = 'none';
+      }
+    }
 
     if (!invites.length) {
       tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">${t('ยังไม่มี Invite ในระบบ', 'No invites configured')}</td></tr>`;
@@ -1350,11 +1370,17 @@ async function loadInvites() {
       else if (!i.has_dpapi) badge = `<span class="badge badge-bad">${t('ไม่มี DPAPI', 'No DPAPI')}</span>`;
       else if (i.reserved > 0) badge = `<span class="badge badge-warn">${t('จอง', 'Reserved')} ${i.reserved}</span>`;
 
+      const pCount = i.pending_count || 0;
+      const pClients = Array.isArray(i.pending_clients) && i.pending_clients.length ? i.pending_clients.join(', ') : '';
+      const pendingLine = pCount > 0
+        ? `<div class="sub" style="color:var(--warn);margin-top:2px">⏳ ${pCount} pending${pClients ? ` (${esc(pClients)})` : ''}</div>`
+        : '';
+
       const created = i.created_at ? new Date(i.created_at).toLocaleString(LANG === 'en' ? 'en-US' : 'th-TH') : '-';
       return `<tr>
-        <td><code>${esc(i.alias)}</code></td>
+        <td><code>${esc(i.alias)}</code>${pendingLine}</td>
         <td><b>${i.used}</b> / ${i.max ?? '∞'}</td>
-        <td>${i.reserved || 0}</td>
+        <td>${i.reserved || 0}${pCount > 0 ? ` <span class="sub">(${pCount}p)</span>` : ''}</td>
         <td>${badge}</td>
         <td>${i.has_dpapi ? `<span style="color:var(--ok);font-weight:600">${t('✔ มี', '✔ Yes')}</span>` : '<span style="color:var(--muted)">✕</span>'}</td>
         <td class="sub">${esc(created)}</td>

@@ -317,6 +317,14 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
     return { sessionId, csrfToken };
   }
 
+  function formatRejectedMessage(codeOrMsg) {
+    const raw = String(codeOrMsg ?? "Request rejected.");
+    if (raw.includes("BOOTSTRAP_ACTIVATION_IN_PROGRESS")) {
+      return "ไม่สามารถใช้ Invite นี้กับ Client ID นี้ได้แล้ว (มี session หรือสิทธิ์เดิมของ Client ID นี้อยู่) — กรุณาสร้าง Invite Code ใหม่ใน WinHelm Console แล้วลองอีกครั้ง (This invite cannot be reused for this Client ID; please create a new Invite Code in WinHelm Console.)";
+    }
+    return raw;
+  }
+
   async function handleBootstrapPost(req, res, url, intentId) {
     if (req.method !== "POST") {
       sendJson(res, 405, { error: "invalid_request" }, { allow: "POST" });
@@ -357,12 +365,12 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
         });
       } catch (err) {
         sendHtml(res, Number.isInteger(err?.status) ? err.status : 400,
-          renderTerminalPage({ title: "Authorization rejected", message: err?.message ?? "Request rejected." }));
+          renderTerminalPage({ title: "Authorization rejected", message: formatRejectedMessage(err?.message) }));
         return true;
       }
       if (!confirm?.ok) {
         sendHtml(res, Number.isInteger(confirm?.status) ? confirm.status : 400,
-          renderTerminalPage({ title: "Authorization rejected", message: confirm?.code ?? "Request rejected." }));
+          renderTerminalPage({ title: "Authorization rejected", message: formatRejectedMessage(confirm?.code) }));
         return true;
       }
       return finishCodeIssuance(res, confirm);
@@ -397,12 +405,17 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
         });
         return true;
       }
-      if (String(code).includes("BOOTSTRAP_APPROVAL_UNAVAILABLE") || String(code).includes("INVITE_INVALID")) {
+      const retryMsg = String(code).includes("BOOTSTRAP_ACTIVATION_IN_PROGRESS")
+        ? formatRejectedMessage(code)
+        : (String(code).includes("BOOTSTRAP_APPROVAL_UNAVAILABLE") || String(code).includes("INVITE_INVALID")
+          ? "รหัส Invite ไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาตรวจสอบรหัสอีกครั้ง (Invite invalid or expired)"
+          : null);
+      if (retryMsg) {
         const page = renderBootstrapPage({
           intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
-          errorMessage: "รหัส Invite ไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาตรวจสอบรหัสอีกครั้ง (Invite invalid or expired)",
+          errorMessage: retryMsg,
         });
         sendHtml(res, 200, page, {
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -410,7 +423,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
         return true;
       }
       sendHtml(res, Number.isInteger(err?.status) ? err.status : 400,
-        renderTerminalPage({ title: "Authorization rejected", message: err?.message ?? "Request rejected." }));
+        renderTerminalPage({ title: "Authorization rejected", message: formatRejectedMessage(err?.message) }));
       return true;
     }
 
@@ -429,12 +442,17 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
         });
         return true;
       }
-      if (result?.code === "BOOTSTRAP_APPROVAL_UNAVAILABLE" || result?.code === "INVITE_INVALID") {
+      const retryMsg = result?.code === "BOOTSTRAP_ACTIVATION_IN_PROGRESS"
+        ? formatRejectedMessage(result.code)
+        : ((result?.code === "BOOTSTRAP_APPROVAL_UNAVAILABLE" || result?.code === "INVITE_INVALID")
+          ? "รหัส Invite ไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาตรวจสอบรหัสอีกครั้ง (Invite invalid or expired)"
+          : null);
+      if (retryMsg) {
         const page = renderBootstrapPage({
           intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
-          errorMessage: "รหัส Invite ไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาตรวจสอบรหัสอีกครั้ง (Invite invalid or expired)",
+          errorMessage: retryMsg,
         });
         sendHtml(res, 200, page, {
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -442,7 +460,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId }) {
         return true;
       }
       sendHtml(res, Number.isInteger(result?.status) ? result.status : 400,
-        renderTerminalPage({ title: "Authorization rejected", message: result?.code ?? "Request rejected." }));
+        renderTerminalPage({ title: "Authorization rejected", message: formatRejectedMessage(result?.code) }));
       return true;
     }
 
