@@ -349,6 +349,15 @@
   .badge-warn { background: var(--warn-soft); color: var(--warn); }
   .badge-bad { background: var(--deny-soft); color: var(--deny); }
   .badge-info { background: var(--accent-soft); color: var(--accent); }
+  .tip-badge { position: relative; cursor: help; margin-left: 6px; }
+  .tip-badge:hover::after {
+    content: attr(data-tip);
+    position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+    background: #111827; color: #f8fafc; border: 1px solid var(--line-strong);
+    padding: 5px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 500;
+    white-space: nowrap; z-index: 50; box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+    pointer-events: none;
+  }
 
   /* Tools Controls & List */
   .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
@@ -1371,19 +1380,20 @@ async function loadInvites() {
       else if (!i.has_dpapi) badge = `<span class="badge badge-bad">${t('ไม่มี DPAPI', 'No DPAPI')}</span>`;
       else if (i.reserved > 0) badge = `<span class="badge badge-warn">${t('จอง', 'Reserved')} ${i.reserved}</span>`;
 
+      const bCount = i.bound_count || 0;
       const bClients = Array.isArray(i.bound_clients) && i.bound_clients.length ? i.bound_clients.join(', ') : '';
       const pCount = i.pending_count || 0;
       const pClients = Array.isArray(i.pending_clients) && i.pending_clients.length ? i.pending_clients.join(', ') : '';
-      const boundLine = bClients
-        ? `<div class="sub" style="color:var(--accent);margin-top:2px">🔗 ${t('ผูกแล้ว', 'Bound')}: ${esc(bClients)}</div>`
+      const boundBadge = bCount > 0
+        ? `<span class="badge badge-info tip-badge" data-tip="${esc(t('ผูกแล้ว', 'Bound'))}: ${esc(bClients)}">🔗 ${bCount}</span>`
         : '';
-      const pendingLine = pCount > 0
-        ? `<div class="sub" style="color:var(--warn);margin-top:2px">⏳ ${pCount} pending${pClients ? ` (${esc(pClients)})` : ''}</div>`
+      const pendingBadge = pCount > 0
+        ? `<span class="badge badge-warn tip-badge" data-tip="${esc(t('ค้างเชื่อมต่อ', 'Pending'))}: ${esc(pClients)}">⏳ ${pCount}</span>`
         : '';
 
       const created = i.created_at ? new Date(i.created_at).toLocaleString(LANG === 'en' ? 'en-US' : 'th-TH') : '-';
       return `<tr>
-        <td><code>${esc(i.alias)}</code>${boundLine}${pendingLine}</td>
+        <td><code>${esc(i.alias)}</code>${boundBadge}${pendingBadge}</td>
         <td><b>${i.used}</b> / ${i.max ?? '∞'}</td>
         <td>${i.reserved || 0}</td>
         <td>${badge}</td>
