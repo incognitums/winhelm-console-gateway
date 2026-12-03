@@ -1339,6 +1339,7 @@ async function loadInvites() {
     el('inv-usable').textContent = invites.filter(i => i.status === 'active' && !i.exhausted && i.has_dpapi).length;
     const totalReserved = invites.reduce((s, i) => s + (i.reserved || 0), 0);
     const totalPending = invites.reduce((s, i) => s + (i.pending_count || 0), 0);
+    const totalBound = invites.reduce((s, i) => s + (i.bound_count || 0), 0);
     el('inv-reserved').textContent = totalReserved;
     const relBtn = el('btn-release-all-stale');
     if (relBtn) {
@@ -1347,11 +1348,11 @@ async function loadInvites() {
     }
     const hintEl = el('inv-pending-hint');
     if (hintEl) {
-      if (totalPending > 0 || totalReserved > 0) {
+      if (totalPending > 0 || totalReserved > 0 || totalBound > 0) {
         hintEl.style.display = '';
         hintEl.innerHTML = t(
-          `💡 <b>พบ ${totalPending} session ค้างสถานะ Pending</b> (Reserved: ${totalReserved}) — หากเชื่อมต่อ Client เดิมซ้ำแล้วขึ้น <code>BOOTSTRAP_ACTIVATION_IN_PROGRESS</code> แนะนำให้กด <b>➕ สร้าง Invite ใหม่</b> หรือ <b>✏️ แก้ไข → รีเซ็ตการใช้งาน</b> (Invite เดิมที่เหลือโควตาจะใช้ได้เฉพาะ Client ID อื่นที่ไม่เคยใช้รหัสนี้มาก่อน)`,
-          `💡 <b>${totalPending} pending bootstrap session(s)</b> (Reserved: ${totalReserved}) — if reconnecting the same Client ID returns <code>BOOTSTRAP_ACTIVATION_IN_PROGRESS</code>, click <b>+ New Invite</b> for a fresh code (remaining quota on an existing invite only works for a different Client ID) or click <b>Release All Stale</b> if reserved > 0.`
+          `💡 <b>ผูกแล้ว ${totalBound} Client · ค้างเชื่อมต่อ ${totalPending} รายการ</b> (Reserved: ${totalReserved}) — รหัสที่แสดง <code>🔗 Bound</code> คือ <b>เชื่อมต่อสำเร็จแล้ว</b> และจะใช้ซ้ำกับ Client ID เดิมไม่ได้ (หากต้องการเชื่อม Client นั้นใหม่ให้กด <b>➕ สร้าง Invite ใหม่</b>; โควตาที่เหลือใช้ได้กับ Client ID อื่น)`,
+          `💡 <b>${totalBound} bound · ${totalPending} pending</b> (Reserved: ${totalReserved}) — invites marked <code>🔗 Bound</code> are <b>already connected</b> and cannot be reused for that same Client ID. Click <b>+ New Invite</b> to reconnect the same Client ID (remaining quota only works for other Client IDs).`
         );
       } else {
         hintEl.style.display = 'none';
@@ -1370,17 +1371,21 @@ async function loadInvites() {
       else if (!i.has_dpapi) badge = `<span class="badge badge-bad">${t('ไม่มี DPAPI', 'No DPAPI')}</span>`;
       else if (i.reserved > 0) badge = `<span class="badge badge-warn">${t('จอง', 'Reserved')} ${i.reserved}</span>`;
 
+      const bClients = Array.isArray(i.bound_clients) && i.bound_clients.length ? i.bound_clients.join(', ') : '';
       const pCount = i.pending_count || 0;
       const pClients = Array.isArray(i.pending_clients) && i.pending_clients.length ? i.pending_clients.join(', ') : '';
+      const boundLine = bClients
+        ? `<div class="sub" style="color:var(--accent);margin-top:2px">🔗 ${t('ผูกแล้ว', 'Bound')}: ${esc(bClients)}</div>`
+        : '';
       const pendingLine = pCount > 0
         ? `<div class="sub" style="color:var(--warn);margin-top:2px">⏳ ${pCount} pending${pClients ? ` (${esc(pClients)})` : ''}</div>`
         : '';
 
       const created = i.created_at ? new Date(i.created_at).toLocaleString(LANG === 'en' ? 'en-US' : 'th-TH') : '-';
       return `<tr>
-        <td><code>${esc(i.alias)}</code>${pendingLine}</td>
+        <td><code>${esc(i.alias)}</code>${boundLine}${pendingLine}</td>
         <td><b>${i.used}</b> / ${i.max ?? '∞'}</td>
-        <td>${i.reserved || 0}${pCount > 0 ? ` <span class="sub">(${pCount}p)</span>` : ''}</td>
+        <td>${i.reserved || 0}</td>
         <td>${badge}</td>
         <td>${i.has_dpapi ? `<span style="color:var(--ok);font-weight:600">${t('✔ มี', '✔ Yes')}</span>` : '<span style="color:var(--muted)">✕</span>'}</td>
         <td class="sub">${esc(created)}</td>

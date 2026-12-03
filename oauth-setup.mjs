@@ -330,6 +330,9 @@ async function main() {
 
   if (process.argv.includes("--list-invites")) {
     const snap = await store.snapshot();
+    const activeGrantIds = new Set(
+      (snap.oauthGrants ?? []).filter((g) => g.status === "active").map((g) => g.oauth_grant_id),
+    );
     const activeGrantBindings = new Set(
       (snap.oauthGrants ?? []).filter((g) => g.status === "active").map((g) => g.binding_id),
     );
@@ -337,13 +340,16 @@ async function main() {
       const dpapi = existsSync(inviteFile(i.alias_name));
       const myBindings = (snap.installationBindings ?? []).filter((b) => b.registration_invite_id === i.registration_invite_id);
       const activeGrants = myBindings.filter((b) => activeGrantBindings.has(b.binding_id)).length;
-      const pendingIntents = (snap.bootstrapIntents ?? []).filter(
+      const openIntents = (snap.bootstrapIntents ?? []).filter(
         (bi) =>
           bi.registration_invite_id === i.registration_invite_id &&
           !bi.registration_id &&
           ["code_issued", "installation_pending"].includes(bi.status),
       );
-      const pendingClients = [...new Set(pendingIntents.map((bi) => bi.client_id).filter(Boolean))];
+      const boundIntents = openIntents.filter((bi) => bi.oauth_grant_id && activeGrantIds.has(bi.oauth_grant_id));
+      const waitingIntents = openIntents.filter((bi) => !bi.oauth_grant_id || !activeGrantIds.has(bi.oauth_grant_id));
+      const boundClients = [...new Set(boundIntents.map((bi) => bi.client_id).filter(Boolean))];
+      const pendingClients = [...new Set(waitingIntents.map((bi) => bi.client_id).filter(Boolean))];
       const reserved = i.registrations_reserved ?? 0;
       const consumed = Math.max(i.quota_epoch_used, activeGrants);
       const pendingReserved = Math.max(0, reserved - activeGrants);
@@ -356,7 +362,9 @@ async function main() {
         used: consumed,
         max: i.quota_epoch_max,
         reserved: pendingReserved,
-        pending_count: pendingIntents.length,
+        bound_count: boundClients.length,
+        bound_clients: boundClients,
+        pending_count: waitingIntents.length,
         pending_clients: pendingClients,
         active_grants: activeGrants,
         has_dpapi: dpapi,
