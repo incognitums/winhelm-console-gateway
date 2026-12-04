@@ -746,6 +746,7 @@
         <div class="panel-head">
           <div class="panel-title" id="bridges-title">🧩 ส่วนขยาย &amp; Local MCP Bridges (Extensions)</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-xs" onclick="copyWinhelmToken()" title="Copy ~/.winhelm/auth-token">🔑 Copy Auth Token</button>
             <button class="btn-xs primary" onclick="quickAddBrowse()" id="btn-quick-browse">🌐 + OpenCode Browse</button>
             <button class="btn-xs" onclick="toggleBridgeForm()" id="btn-add-bridge">➕ Add Bridge</button>
             <button class="btn-xs success" onclick="bridgesAction('start')">▶️ Start Bridges</button>
@@ -795,9 +796,15 @@
               <input id="br-tport" class="input" type="number" placeholder="64464" style="width:100%">
             </div>
           </div>
-          <div style="display:flex;gap:8px;justify-content:flex-end">
-            <button class="btn-xs" onclick="toggleBridgeForm(false)">Cancel</button>
-            <button class="btn-xs primary" onclick="saveBridge()">💾 Save &amp; Start</button>
+          <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+              <input type="checkbox" id="br-auth" checked>
+              <span>🔒 Require Bearer Auth (<code>~/.winhelm/auth-token</code>)</span>
+            </label>
+            <div style="display:flex;gap:8px">
+              <button class="btn-xs" onclick="toggleBridgeForm(false)">Cancel</button>
+              <button class="btn-xs primary" onclick="saveBridge()">💾 Save &amp; Start</button>
+            </div>
           </div>
         </div>
         <div class="kv-list" id="bridges-list"></div>
@@ -1836,16 +1843,24 @@ async function loadServices() {
               : `<span class="badge badge-deny">Offline</span>`);
         const tsText = b.tailscaleServePort ? ` · Tailscale :${b.tailscaleServePort} (tailnet)` : '';
         const typeLabel = b.type === 'stdio' ? 'stdio → HTTP MCP' : 'HTTP Proxy (auto-port)';
+        const authBadge = b.requireAuth
+          ? `<span class="badge badge-info" title="Requires Authorization: Bearer <auth-token>">🔒 Auth</span>`
+          : `<span class="badge" title="No Bearer token required">🔓 Open</span>`;
         return `
           <div class="kv-row">
             <div class="kv-info">
-              <span class="kv-key">${esc(b.name)} ${statusBadge}</span>
+              <span class="kv-key">${esc(b.name)} ${statusBadge} ${authBadge}</span>
               <span class="kv-val">http://127.0.0.1:${b.listenPort}/mcp${esc(tsText)} <span class="sub">(${esc(typeLabel)} · ${esc(b.target)})</span></span>
             </div>
-            <div class="kv-actions">
-              ${b.enabled
-                ? `<button class="btn-xs danger-outline" onclick="toggleBridge('${esc(b.name)}', false)">${t('🔌 ปิดใช้งาน', '🔌 Disable')}</button>`
-                : `<button class="btn-xs primary" onclick="toggleBridge('${esc(b.name)}', true)">${t('⚡ เปิดใช้งาน', '⚡ Enable')}</button>`}
+            <div class="kv-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <label class="preset-pill" style="cursor:pointer;margin:0" title="Enable or disable this bridge">
+                <input type="checkbox" ${b.enabled ? 'checked' : ''} onchange="toggleBridge('${esc(b.name)}', this.checked)">
+                <span>${t('เปิดใช้งาน', 'Active')}</span>
+              </label>
+              <label class="preset-pill" style="cursor:pointer;margin:0" title="Require Authorization: Bearer <auth-token>">
+                <input type="checkbox" ${b.requireAuth ? 'checked' : ''} onchange="toggleBridgeAuth('${esc(b.name)}', this.checked)">
+                <span>🔒 ${t('ใช้ Token', 'Require Token')}</span>
+              </label>
               <button class="btn-xs danger-outline" onclick="deleteBridge('${esc(b.name)}')" title="Remove">🗑️</button>
             </div>
           </div>`;
@@ -1910,6 +1925,22 @@ async function toggleBridge(name, enabled) {
   } catch (err) { show('err', err.message); }
 }
 
+async function copyWinhelmToken() {
+  try {
+    const r = await api('/api/copy', { method: 'POST', body: JSON.stringify({ what: 'winhelm-token' }) });
+    show(r.ok ? 'ok' : 'warn', r.ok ? 'คัดลอก WinHelm Auth Token ลง Clipboard แล้ว' : 'คัดลอกไม่สำเร็จ');
+  } catch (err) { show('err', err.message); }
+}
+
+async function toggleBridgeAuth(name, requireAuth) {
+  show('ok', `กำลัง${requireAuth ? 'เปิด' : 'ปิด'} Bearer Auth สำหรับ ${name}...`);
+  try {
+    await api('/api/bridges/toggle', { method: 'POST', body: JSON.stringify({ name, requireAuth }) });
+    show('ok', `${requireAuth ? 'เปิด' : 'ปิด'} Bearer Auth สำหรับ ${name} เรียบร้อยแล้ว`);
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
 function toggleBridgeForm(force) {
   const f = el('bridge-form');
   f.style.display = typeof force === 'boolean' ? (force ? '' : 'none') : (f.style.display === 'none' ? '' : 'none');
@@ -1943,6 +1974,7 @@ async function saveBridge() {
     args: el('br-args').value.trim(),
     targetExePath: el('br-exe').value.trim(),
     targetPort: Number(el('br-tport').value || 0) || null,
+    requireAuth: Boolean(el('br-auth')?.checked),
   };
   try {
     await api('/api/bridges/save', { method: 'POST', body: JSON.stringify(payload) });

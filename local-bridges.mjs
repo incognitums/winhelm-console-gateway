@@ -1,12 +1,46 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, "config.json");
+const WINHELM_TOKEN_PATH = path.join(os.homedir(), ".winhelm", "auth-token");
+
+function readExpectedToken(bridge) {
+  if (typeof bridge?.authToken === "string" && bridge.authToken.trim()) {
+    return bridge.authToken.trim();
+  }
+  try {
+    const t = fs.readFileSync(WINHELM_TOKEN_PATH, "utf8").trim();
+    return t || null;
+  } catch {
+    return null;
+  }
+}
+
+function isAuthorizedRequest(req, bridge) {
+  if (!bridge?.requireAuth) return true;
+  const expected = readExpectedToken(bridge);
+  if (!expected) return false;
+  const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || "").trim());
+  if (!m) return false;
+  const a = Buffer.from(m[1], "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sendUnauthorized(res) {
+  res.writeHead(401, {
+    "content-type": "application/json",
+    "www-authenticate": 'Bearer realm="winhelm-bridge"',
+  });
+  res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "UNAUTHORIZED" }, id: null }));
+}
 
 function loadBridges() {
   try {
@@ -84,6 +118,9 @@ function createBridgeServer(bridge) {
 
   function forwardRequest(req, res, port, allowRetry) {
     const headers = { ...req.headers };
+    if (bridge.requireAuth) {
+      delete headers.authorization;
+    }
     if (rewriteHost) {
       headers.host = `${targetHost}:${port}`;
       delete headers.origin;
@@ -128,6 +165,10 @@ function createBridgeServer(bridge) {
   }
 
   const server = http.createServer(async (req, res) => {
+    if (!isAuthorizedRequest(req, bridge)) {
+      sendUnauthorized(res);
+      return;
+    }
     const port = await getTargetPort(false);
     if (!port) {
       res.writeHead(503, { "content-type": "application/json" });
@@ -279,7 +320,12 @@ function createStdioMcpBridgeServer(bridge) {
 
     if (req.method === "GET" && urlPath === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, bridge: name, type: "stdio", activeSessions: sessions.size }));
+      res.end(JSON.stringify({ ok: true, bridge: name, type: "stdio", requireAuth: Boolean(bridge.requireAuth), activeSessions: sessions.size }));
+      return;
+    }
+
+    if (!isAuthorizedRequest(req, bridge)) {
+      sendUnauthorized(res);
       return;
     }
 

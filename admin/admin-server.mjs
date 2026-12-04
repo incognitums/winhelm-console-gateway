@@ -804,6 +804,12 @@ async function handleApi(req, res, url) {
       const setup = await buildSetup();
       const clip = await copyText(setup.serverUrl);
       return json(res, 200, { ok: clip.ok, what, clipboard: clip.detail });
+    } else if (what === "winhelm-token") {
+      const cfg = await loadConfig();
+      const token = getUpstreamAuthToken(cfg);
+      if (!token) return json(res, 409, { error: "WinHelm auth-token not found (~/.winhelm/auth-token)" });
+      const clip = await copyText(token);
+      return json(res, 200, { ok: clip.ok, what, clipboard: clip.detail });
     } else {
       return json(res, 400, { error: "unknown copy target" });
     }
@@ -1122,15 +1128,15 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/bridges/toggle") {
     const body = await readJsonBody(req);
     const name = String(body?.name || "").trim();
-    const enabled = Boolean(body?.enabled);
     if (!name) return json(res, 400, { ok: false, error: "bridge name is required" });
     const cfg = await loadConfig();
     const list = Array.isArray(cfg.localBridges) ? cfg.localBridges : [];
     const target = list.find((b) => String(b?.name || "") === name);
     if (!target) return json(res, 404, { ok: false, error: `bridge '${name}' not found in config.json` });
-    target.enabled = enabled;
+    if (typeof body?.enabled === "boolean") target.enabled = body.enabled;
+    if (typeof body?.requireAuth === "boolean") target.requireAuth = body.requireAuth;
     await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
-    if (!enabled && Number(target.tailscaleServePort) > 0) {
+    if (target.enabled === false && Number(target.tailscaleServePort) > 0) {
       await new Promise((resolve) => {
         const c = spawn("tailscale", ["serve", `--https=${Number(target.tailscaleServePort)}`, "off"], { windowsHide: true });
         c.on("exit", () => resolve());
@@ -1139,7 +1145,7 @@ async function handleApi(req, res, url) {
     }
     await stopBridgesProcess();
     const resBr = await startBridgesProcess();
-    return json(res, 200, { ok: true, name, enabled, bridges: resBr });
+    return json(res, 200, { ok: true, name, enabled: target.enabled !== false, requireAuth: Boolean(target.requireAuth), bridges: resBr });
   }
 
   if (req.method === "POST" && url.pathname === "/api/bridges/save") {
@@ -1155,7 +1161,7 @@ async function handleApi(req, res, url) {
       return json(res, 400, { ok: false, error: "listenPort must be between 1024 and 65535" });
     }
 
-    const entry = { name, listenPort, enabled: body?.enabled !== false };
+    const entry = { name, listenPort, enabled: body?.enabled !== false, requireAuth: Boolean(body?.requireAuth) };
     if (tsPort) {
       if (!Number.isInteger(tsPort) || tsPort < 1024 || tsPort > 65535) {
         return json(res, 400, { ok: false, error: "tailscaleServePort must be between 1024 and 65535" });
@@ -1238,6 +1244,7 @@ async function handleApi(req, res, url) {
             listenPort,
             tailscaleServePort: Number(b?.tailscaleServePort || 0) || null,
             enabled: b?.enabled !== false,
+            requireAuth: Boolean(b?.requireAuth),
             running,
             target: b?.command ? `${b.command} ${(b.args || []).join(" ")}`.trim() : (b?.targetExePath || (b?.targetPort ? `127.0.0.1:${b.targetPort}` : "")),
           };
