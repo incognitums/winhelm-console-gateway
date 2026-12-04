@@ -348,8 +348,16 @@ async function main() {
       );
       const boundIntents = openIntents.filter((bi) => bi.oauth_grant_id && activeGrantIds.has(bi.oauth_grant_id));
       const waitingIntents = openIntents.filter((bi) => !bi.oauth_grant_id || !activeGrantIds.has(bi.oauth_grant_id));
-      const boundClients = [...new Set(boundIntents.map((bi) => bi.client_id).filter(Boolean))];
-      const pendingClients = [...new Set(waitingIntents.map((bi) => bi.client_id).filter(Boolean))];
+      const summarizeClients = (items) => {
+        const counts = new Map();
+        for (const it of items) {
+          if (!it.client_id) continue;
+          counts.set(it.client_id, (counts.get(it.client_id) ?? 0) + 1);
+        }
+        return [...counts.entries()].map(([cid, n]) => (n > 1 ? `${cid} (×${n})` : cid));
+      };
+      const boundClients = summarizeClients(boundIntents);
+      const pendingClients = summarizeClients(waitingIntents);
       const reserved = i.registrations_reserved ?? 0;
       const consumed = Math.max(i.quota_epoch_used, activeGrants);
       const pendingReserved = Math.max(0, reserved - activeGrants);
@@ -362,7 +370,7 @@ async function main() {
         used: consumed,
         max: i.quota_epoch_max,
         reserved: pendingReserved,
-        bound_count: boundClients.length,
+        bound_count: boundIntents.length,
         bound_clients: boundClients,
         pending_count: waitingIntents.length,
         pending_clients: pendingClients,
