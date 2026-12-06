@@ -1842,7 +1842,10 @@ async function loadServices() {
               ? `<span class="badge badge-ok">Online</span>`
               : `<span class="badge badge-deny">Offline</span>`);
         const tsText = b.tailscaleServePort ? ` · Tailscale :${b.tailscaleServePort} (tailnet)` : '';
-        const typeLabel = b.type === 'stdio' ? 'stdio → HTTP MCP' : 'HTTP Proxy (auto-port)';
+        const typeLabel = b.type === 'stdio' ? 'stdio → HTTP MCP' : 'HTTP Proxy';
+        const displayUrl = b.type === 'stdio'
+          ? `http://127.0.0.1:${b.listenPort}/mcp`
+          : `http://127.0.0.1:${b.listenPort}`;
         const authBadge = b.requireAuth
           ? `<span class="badge badge-info" title="Requires Authorization: Bearer <auth-token>">🔒 Auth</span>`
           : `<span class="badge" title="No Bearer token required">🔓 Open</span>`;
@@ -1850,7 +1853,7 @@ async function loadServices() {
           <div class="kv-row">
             <div class="kv-info">
               <span class="kv-key">${esc(b.name)} ${statusBadge} ${authBadge}</span>
-              <span class="kv-val">http://127.0.0.1:${b.listenPort}/mcp${esc(tsText)} <span class="sub">(${esc(typeLabel)} · ${esc(b.target)})</span></span>
+              <span class="kv-val">${displayUrl}${esc(tsText)} <span class="sub">(${esc(typeLabel)} · ${esc(b.target)})</span></span>
             </div>
             <div class="kv-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <label class="preset-pill" style="cursor:pointer;margin:0" title="Enable or disable this bridge">
