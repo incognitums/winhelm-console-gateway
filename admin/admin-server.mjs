@@ -12,7 +12,7 @@
 import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, openSync, closeSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1064,18 +1064,44 @@ async function handleApi(req, res, url) {
       const raw = (await readFile(pidPath, "utf8").catch(() => "")).trim();
       if (/^\d+$/.test(raw)) {
         const pid = Number(raw);
-        await new Promise((resolve) => {
-          const ps = `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; if ($p -and $p.CommandLine -match 'local-bridges\\.mjs') { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue }`;
-          const c = spawn("powershell.exe", ["-NoProfile", "-Command", ps], { windowsHide: true });
-          c.on("exit", () => resolve());
-          c.on("error", () => resolve());
-        });
-        stopped = true;
+        try {
+          process.kill(pid);
+          stopped = true;
+          await new Promise((r) => setTimeout(r, 250));
+        } catch {}
       }
       const { unlink } = await import("node:fs/promises");
       await unlink(pidPath).catch(() => {});
     }
     return { ok: true, stopped };
+  }
+
+  async function ensureTailscaleServePorts(bridges) {
+    const withTs = bridges.filter((b) => Number(b.tailscaleServePort) > 0);
+    if (withTs.length === 0) return;
+    const statusOut = await new Promise((resolve) => {
+      const c = spawn("tailscale", ["serve", "status", "--json"], { windowsHide: true });
+      let out = "";
+      c.stdout.on("data", (d) => (out += d.toString("utf8")));
+      c.on("exit", () => resolve(out));
+      c.on("error", () => resolve(""));
+    });
+    const configured = new Set();
+    try {
+      const parsed = JSON.parse(statusOut || "{}");
+      if (parsed?.TCP) {
+        for (const k of Object.keys(parsed.TCP)) configured.add(String(k));
+      }
+    } catch {}
+    for (const b of withTs) {
+      const tsPort = String(Number(b.tailscaleServePort));
+      if (configured.has(tsPort)) continue;
+      await new Promise((resolve) => {
+        const c = spawn("tailscale", ["serve", "--bg", `--https=${tsPort}`, `http://127.0.0.1:${Number(b.listenPort)}`], { windowsHide: true });
+        c.on("exit", () => resolve());
+        c.on("error", () => resolve());
+      });
+    }
   }
 
   async function startBridgesProcess() {
@@ -1086,20 +1112,45 @@ async function handleApi(req, res, url) {
     if (enabledBridges.length === 0) {
       return { ok: true, skipped: true };
     }
-    const script = path.join(ROOT, "start-bridges.ps1");
-    if (!existsSync(script)) return { ok: false, error: "start-bridges.ps1 not found" };
-    return new Promise((resolve) => {
-      const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], {
+    const scriptPath = path.join(ROOT, "local-bridges.mjs");
+    if (!existsSync(scriptPath)) return { ok: false, error: "local-bridges.mjs not found" };
+
+    const firstPort = Number(enabledBridges[0].listenPort);
+    if (await portListening(firstPort)) {
+      await ensureTailscaleServePorts(enabledBridges);
+      return { ok: true, alreadyRunning: true };
+    }
+
+    const logPath = path.join(ROOT, "bridges.stdout.log");
+    const errPath = path.join(ROOT, "bridges.stderr.log");
+    const pidPath = path.join(ROOT, "bridges.pid");
+    const outFd = openSync(logPath, "a");
+    const errFd = openSync(errPath, "a");
+    let child;
+    try {
+      child = spawn(process.execPath, [scriptPath], {
         cwd: ROOT,
+        detached: true,
         windowsHide: true,
+        stdio: ["ignore", outFd, errFd],
       });
-      let out = "";
-      let err = "";
-      child.stdout.on("data", (d) => (out += d.toString("utf8")));
-      child.stderr.on("data", (d) => (err += d.toString("utf8")));
-      child.on("error", (e) => resolve({ ok: false, error: e.message }));
-      child.on("exit", (code) => resolve({ ok: code === 0, out: out.trim(), err: err.trim() }));
-    });
+      child.unref();
+    } finally {
+      closeSync(outFd);
+      closeSync(errFd);
+    }
+
+    if (!child?.pid) return { ok: false, error: "failed to spawn local-bridges.mjs" };
+    await writeFile(pidPath, String(child.pid), "ascii");
+    await ensureTailscaleServePorts(enabledBridges);
+
+    for (let i = 0; i < 20; i++) {
+      if (await portListening(firstPort)) {
+        return { ok: true, pid: child.pid };
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { ok: false, pid: child.pid, error: `bridge port ${firstPort} did not open in time` };
   }
 
   if (req.method === "POST" && url.pathname === "/api/all/start") {

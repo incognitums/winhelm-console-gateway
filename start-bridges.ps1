@@ -33,12 +33,22 @@ if (Test-Path -LiteralPath $pidFile) {
     }
 }
 
-# Ensure tailscale serve mappings if configured
+# Ensure tailscale serve mappings only for ports not already configured
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
+    $configuredTsPorts = @{}
+    try {
+        $tsJson = & tailscale serve status --json 2>$null | Out-String
+        if ($tsJson) {
+            $tsObj = $tsJson | ConvertFrom-Json
+            if ($tsObj.TCP) {
+                $tsObj.TCP.PSObject.Properties | ForEach-Object { $configuredTsPorts[$_.Name] = $true }
+            }
+        }
+    } catch { }
     foreach ($b in $bridges) {
         $tsPort = 0
         if ($b.tailscaleServePort) { $tsPort = [int]$b.tailscaleServePort }
-        if ($tsPort -gt 0) {
+        if ($tsPort -gt 0 -and -not $configuredTsPorts.ContainsKey("$tsPort")) {
             & tailscale serve --bg --https=$tsPort "http://127.0.0.1:$($b.listenPort)" 2>$null | Out-Null
         }
     }

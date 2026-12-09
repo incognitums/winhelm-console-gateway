@@ -70,8 +70,9 @@ function Get-ProcInfo {
     param([string] $PidFile)
     if (-not (Test-Path -LiteralPath $PidFile)) { return $null }
     $raw = (Get-Content -LiteralPath $PidFile -Raw -ErrorAction SilentlyContinue)
-    if ($raw -notmatch '^\s*(\d+)\s*$') { return $null }
+    if ([string]::IsNullOrWhiteSpace($raw) -or $raw -notmatch '^\s*(\d+)\s*$') { return $null }
     $procId = [int]$Matches[1]
+    if (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { return $null }
     $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue
     if (-not $cim) { return $null }
     [pscustomobject]@{ Id = $procId; Name = $cim.Name; CommandLine = [string]$cim.CommandLine }
