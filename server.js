@@ -386,22 +386,25 @@ async function refreshBridgeTools(cfg, force = false) {
   return bridgeRefreshInFlight;
 }
 
-// Filter one JSON-RPC object in place and merge exposed bridge tools. Returns the number
-// of tools removed, or -1 when the object carried no tools array.
+// Filter one JSON-RPC object in place and merge exposed bridge tools. Returns
+// { removed, added } when the object carried a tools array, or null otherwise.
 function filterToolObject(obj, cfg) {
-  if (!obj || typeof obj !== "object") return -1;
+  if (!obj || typeof obj !== "object") return null;
   const result = obj.result;
-  if (!result || !Array.isArray(result.tools)) return -1;
+  if (!result || !Array.isArray(result.tools)) return null;
   const before = result.tools.length;
   result.tools = result.tools.filter((tool) => toolAllowed(tool && tool.name, cfg));
+  const removed = before - result.tools.length;
   const seen = new Set(result.tools.map((t) => t && t.name).filter(Boolean));
+  let added = 0;
   for (const [exposedName, entry] of bridgeToolRegistry.entries()) {
     if (seen.has(exposedName)) continue;
     if (!toolAllowed(exposedName, cfg)) continue;
     seen.add(exposedName);
     result.tools.push(entry.tool);
+    added += 1;
   }
-  return before - result.tools.length;
+  return { removed, added };
 }
 
 // A JSON-RPC batch is an array of messages. Filtering only single objects would leave a
@@ -409,11 +412,17 @@ function filterToolObject(obj, cfg) {
 function filterToolPayload(value, cfg) {
   if (Array.isArray(value)) {
     let removed = 0;
+    let added = 0;
+    let matched = false;
     for (const msg of value) {
       const delta = filterToolObject(msg, cfg);
-      if (delta > 0) removed += delta;
+      if (delta) {
+        matched = true;
+        removed += delta.removed;
+        added += delta.added;
+      }
     }
-    return removed;
+    return matched ? { removed, added } : null;
   }
   return filterToolObject(value, cfg);
 }
@@ -425,6 +434,7 @@ function filterSseTools(text, cfg) {
   const sep = text.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
   const nl = sep === "\r\n\r\n" ? "\r\n" : "\n";
   let removed = 0;
+  let added = 0;
   const frames = text.split(sep).map((frame) => {
     if (!frame.trim()) return frame;
     const lines = frame.split(nl);
@@ -445,12 +455,13 @@ function filterSseTools(text, cfg) {
       return frame;
     }
     const delta = filterToolPayload(obj, cfg);
-    if (delta < 0) return frame;
-    removed += delta;
+    if (!delta) return frame;
+    removed += delta.removed;
+    added += delta.added;
     const rebuilt = lines.slice(0, first).concat([`data: ${JSON.stringify(obj)}`], lines.slice(last + 1));
     return rebuilt.join(nl);
   });
-  return { text: frames.join(sep), removed };
+  return { text: frames.join(sep), removed, added };
 }
 
 
@@ -512,24 +523,27 @@ function forward(req, res, cfg, upstreamPath, body, filterTools = false) {
         const contentType = String(upRes.headers["content-type"] ?? "");
         let out = raw;
         let removed = 0;
+        let added = 0;
         if (contentType.includes("text/event-stream")) {
           const filtered = filterSseTools(raw, cfg);
           out = filtered.text;
           removed = filtered.removed;
+          added = filtered.added;
         } else {
           try {
             const obj = JSON.parse(raw);
             const delta = filterToolPayload(obj, cfg);
-            if (delta >= 0) {
+            if (delta) {
               out = JSON.stringify(obj);
-              removed = delta;
+              removed = delta.removed;
+              added = delta.added;
             }
           } catch {
             // Not JSON after all: forward unchanged rather than corrupting the payload.
           }
         }
-        if (removed > 0) {
-          console.log(`${new Date().toISOString()} tools/list filtered: -${removed} tools (allow=${cfg.allowTools.length} deny=${cfg.denyTools.length})`);
+        if (removed > 0 || added > 0) {
+          console.log(`${new Date().toISOString()} tools/list rewritten: -${removed} +${added} tools (allow=${cfg.allowTools.length} deny=${cfg.denyTools.length})`);
         }
         const payload = Buffer.from(out, "utf8");
         const outHeaders = passThrough(upRes);
