@@ -4,6 +4,8 @@ WinHelm Console & Gateway includes a lightweight **Local MCP Bridges** engine ([
 
 It supports two bridge modes, both manageable directly from **Services Control (`#services`)** in the Admin Console (no manual JSON editing required):
 
+> 💡 **Want bridge tools merged into the main `/mcp` endpoint (alongside WinHelm's 56 tools)?** See [docs/FEDERATED_CUSTOM_TOOLS.md](FEDERATED_CUSTOM_TOOLS.md).
+
 ---
 
 ## 1. `stdio → HTTP MCP` (Example: OpenCode Browse)

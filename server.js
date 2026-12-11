@@ -156,6 +156,19 @@ async function readBody(req) {
   return Buffer.concat(chunks);
 }
 
+function matchesToolPattern(pattern, name) {
+  if (typeof pattern !== "string" || !pattern || typeof name !== "string" || !name) return false;
+  if (pattern === name) return true;
+  if (pattern.endsWith("*")) return name.startsWith(pattern.slice(0, -1));
+  return false;
+}
+
+function toolAllowed(name, cfg) {
+  if (typeof name !== "string" || !name) return false;
+  if (cfg.denyTools.some((p) => matchesToolPattern(p, name))) return false;
+  return cfg.allowTools.some((p) => matchesToolPattern(p, name));
+}
+
 // Returns the offending {id, name} for a disallowed tools/call, or null.
 function findDisallowedCall(buf, cfg) {
   if (!buf.length) return null;
@@ -168,8 +181,7 @@ function findDisallowedCall(buf, cfg) {
   for (const msg of Array.isArray(parsed) ? parsed : [parsed]) {
     if (!msg || msg.method !== "tools/call") continue;
     const name = msg.params && typeof msg.params.name === "string" ? msg.params.name : "";
-    const allowed = name && !cfg.denyTools.includes(name) && cfg.allowTools.includes(name);
-    if (!allowed) return { id: msg.id ?? null, name: name || "<missing>" };
+    if (!toolAllowed(name, cfg)) return { id: msg.id ?? null, name: name || "<missing>" };
   }
   return null;
 }
@@ -191,18 +203,204 @@ function isToolsListRequest(buf) {
   return false;
 }
 
-function toolAllowed(name, cfg) {
-  return typeof name === "string" && name !== "" && cfg.allowTools.includes(name) && !cfg.denyTools.includes(name);
+// ------------------------------------------------------------- Federated Local Bridges (Custom Tools)
+
+const bridgeSessions = new Map(); // bridgeName -> { sessionId: string | null }
+let bridgeToolRegistry = new Map(); // exposedToolName -> { bridge, tool, originalName }
+let bridgeLastRefreshAt = 0;
+let bridgeRefreshInFlight = null;
+
+function parseRpcResponseText(raw, contentType = "") {
+  if (String(contentType).includes("text/event-stream")) {
+    const sep = raw.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
+    for (const frame of raw.split(sep)) {
+      const dataLines = frame
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).replace(/^ /, ""));
+      if (!dataLines.length) continue;
+      try {
+        const obj = JSON.parse(dataLines.join("\n"));
+        if (obj && ("result" in obj || "error" in obj)) return obj;
+      } catch {}
+    }
+    throw new Error("No JSON-RPC result frame in SSE response");
+  }
+  return JSON.parse(raw);
 }
 
-// Filter one JSON-RPC object in place. Returns the number of tools removed, or -1
-// when the object carried no tools array.
+function httpPostJson(port, urlPath, headers, bodyObj, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    const payload = Buffer.from(JSON.stringify(bodyObj), "utf8");
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: urlPath,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "content-length": String(payload.length),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on("data", (chunk) => {
+          size += chunk.length;
+          if (size > RESPONSE_LIMIT) {
+            res.destroy();
+            reject(new Error("BRIDGE_RESPONSE_TOO_LARGE"));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode ?? 502,
+            headers: res.headers,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("BRIDGE_TIMEOUT")));
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+async function initBridgeSession(bridge) {
+  const port = Number(bridge.listenPort);
+  const authHeaders = {};
+  if (bridge.requireAuth) {
+    const tok = (typeof bridge.authToken === "string" && bridge.authToken.trim()) || getUpstreamAuthToken();
+    if (tok) authHeaders["authorization"] = `Bearer ${tok}`;
+  }
+  const initRes = await httpPostJson(
+    port,
+    "/mcp",
+    authHeaders,
+    {
+      jsonrpc: "2.0",
+      id: `init_${Date.now()}`,
+      method: "initialize",
+      params: {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "winhelm-console-gateway", version: "1.0.0" },
+      },
+    },
+    10_000,
+  );
+  if (initRes.statusCode >= 400) {
+    throw new Error(`Bridge ${bridge.name} initialize HTTP ${initRes.statusCode}`);
+  }
+  const sid = typeof initRes.headers["mcp-session-id"] === "string" ? initRes.headers["mcp-session-id"].trim() : null;
+  bridgeSessions.set(bridge.name, { sessionId: sid });
+  // Best-effort notifications/initialized
+  await httpPostJson(
+    port,
+    "/mcp",
+    { ...authHeaders, ...(sid ? { "mcp-session-id": sid } : {}) },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    5_000,
+  ).catch(() => {});
+  return sid;
+}
+
+async function callBridgeRpc(bridge, rpcPayload, allowRetry = true) {
+  const port = Number(bridge.listenPort);
+  const authHeaders = {};
+  if (bridge.requireAuth) {
+    const tok = (typeof bridge.authToken === "string" && bridge.authToken.trim()) || getUpstreamAuthToken();
+    if (tok) authHeaders["authorization"] = `Bearer ${tok}`;
+  }
+  let state = bridgeSessions.get(bridge.name);
+  if (!state) {
+    await initBridgeSession(bridge);
+    state = bridgeSessions.get(bridge.name);
+  }
+  const res = await httpPostJson(
+    port,
+    "/mcp",
+    { ...authHeaders, ...(state?.sessionId ? { "mcp-session-id": state.sessionId } : {}) },
+    rpcPayload,
+    60_000,
+  );
+  if (res.statusCode === 404 && allowRetry) {
+    bridgeSessions.delete(bridge.name);
+    return callBridgeRpc(bridge, rpcPayload, false);
+  }
+  if (res.statusCode >= 400) {
+    throw new Error(`Bridge ${bridge.name} HTTP ${res.statusCode}: ${res.text.slice(0, 200)}`);
+  }
+  return parseRpcResponseText(res.text, res.headers["content-type"]);
+}
+
+async function refreshBridgeTools(cfg, force = false) {
+  const now = Date.now();
+  if (!force && now - bridgeLastRefreshAt < 15_000) return bridgeToolRegistry;
+  if (bridgeRefreshInFlight) return bridgeRefreshInFlight;
+
+  bridgeRefreshInFlight = (async () => {
+    const exposedBridges = Array.isArray(cfg.localBridges)
+      ? cfg.localBridges.filter((b) => b && b.enabled !== false && b.exposeInMainGateway === true && Number(b.listenPort) > 0)
+      : [];
+    const nextRegistry = new Map();
+    for (const bridge of exposedBridges) {
+      try {
+        const reply = await callBridgeRpc(bridge, {
+          jsonrpc: "2.0",
+          id: `list_${Date.now()}`,
+          method: "tools/list",
+          params: {},
+        });
+        const tools = Array.isArray(reply?.result?.tools) ? reply.result.tools : [];
+        const prefix = typeof bridge.toolPrefix === "string" ? bridge.toolPrefix.trim() : "";
+        for (const t of tools) {
+          if (!t || typeof t.name !== "string" || !t.name) continue;
+          const exposedName = prefix && !t.name.startsWith(prefix) ? `${prefix}${t.name}` : t.name;
+          if (!nextRegistry.has(exposedName)) {
+            nextRegistry.set(exposedName, {
+              bridge,
+              originalName: t.name,
+              tool: { ...t, name: exposedName },
+            });
+          }
+        }
+      } catch (err) {
+        console.log(`${new Date().toISOString()} bridge tools/list skipped (${safeLog(bridge.name)}): ${safeLog(err?.message ?? err)}`);
+      }
+    }
+    bridgeToolRegistry = nextRegistry;
+    bridgeLastRefreshAt = Date.now();
+    return bridgeToolRegistry;
+  })().finally(() => {
+    bridgeRefreshInFlight = null;
+  });
+
+  return bridgeRefreshInFlight;
+}
+
+// Filter one JSON-RPC object in place and merge exposed bridge tools. Returns the number
+// of tools removed, or -1 when the object carried no tools array.
 function filterToolObject(obj, cfg) {
   if (!obj || typeof obj !== "object") return -1;
   const result = obj.result;
   if (!result || !Array.isArray(result.tools)) return -1;
   const before = result.tools.length;
   result.tools = result.tools.filter((tool) => toolAllowed(tool && tool.name, cfg));
+  const seen = new Set(result.tools.map((t) => t && t.name).filter(Boolean));
+  for (const [exposedName, entry] of bridgeToolRegistry.entries()) {
+    if (seen.has(exposedName)) continue;
+    if (!toolAllowed(exposedName, cfg)) continue;
+    seen.add(exposedName);
+    result.tools.push(entry.tool);
+  }
   return before - result.tools.length;
 }
 
@@ -509,9 +707,10 @@ async function main() {
       return;
     }
 
+    let parsedBody = null;
     if (req.method === "POST" && body.length > 0) {
       try {
-        JSON.parse(body.toString("utf8"));
+        parsedBody = JSON.parse(body.toString("utf8"));
       } catch {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32700, message: "INVALID_JSON" }, id: null }));
@@ -531,6 +730,50 @@ async function main() {
       return;
     }
 
+    const toolsListReq = isToolsListRequest(body);
+    if (toolsListReq) {
+      await refreshBridgeTools(cfg, false);
+    }
+
+    // Route tools/call targeting an exposed Local Bridge directly to that bridge
+    if (parsedBody && !Array.isArray(parsedBody) && parsedBody.method === "tools/call") {
+      const requestedName = parsedBody.params && typeof parsedBody.params.name === "string" ? parsedBody.params.name : "";
+      if (requestedName && !bridgeToolRegistry.has(requestedName)) {
+        await refreshBridgeTools(cfg, false);
+      }
+      const targetEntry = requestedName ? bridgeToolRegistry.get(requestedName) : undefined;
+      if (targetEntry) {
+        res.on("close", () => {
+          console.log(`${new Date().toISOString()} ${ip} ${req.method} ${url.pathname} ${res.statusCode} bridge=${targetEntry.bridge.name} tool=${requestedName}`);
+        });
+        try {
+          const forwardedMsg = {
+            ...parsedBody,
+            params: { ...(parsedBody.params || {}), name: targetEntry.originalName },
+          };
+          const reply = await callBridgeRpc(targetEntry.bridge, forwardedMsg);
+          const sessionHeader = req.headers["mcp-session-id"];
+          const outHeaders = { "content-type": "application/json" };
+          if (typeof sessionHeader === "string" && sessionHeader.trim()) {
+            outHeaders["mcp-session-id"] = sessionHeader.trim();
+          }
+          res.writeHead(200, outHeaders);
+          res.end(JSON.stringify(reply));
+        } catch (bridgeErr) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsedBody.id ?? null,
+            error: {
+              code: -32000,
+              message: `BRIDGE_CALL_FAILED (${targetEntry.bridge.name}): ${bridgeErr?.message ?? bridgeErr}`,
+            },
+          }));
+        }
+        return;
+      }
+    }
+
     // Always forward to the configured upstream endpoint, whatever mount path the public
     // origin uses (/lnwjud, /lnwjud/mcp, or /). This removes a whole class of routing bugs.
     const forwarded = new URLSearchParams(url.searchParams);
@@ -541,7 +784,7 @@ async function main() {
     res.on("close", () => {
       console.log(`${new Date().toISOString()} ${ip} ${req.method} ${url.pathname} ${res.statusCode}`);
     });
-    forward(req, res, cfg, upstreamPath, body, isToolsListRequest(body));
+    forward(req, res, cfg, upstreamPath, body, toolsListReq);
     } catch (err) {
       console.log(`${new Date().toISOString()} request failed: ${err?.message ?? err}`);
       if (!res.headersSent) {
@@ -558,6 +801,11 @@ async function main() {
     console.log(`upstream  : ${cfg.upstreamUrl}`);
     console.log(`allowTools: ${cfg.allowTools.length} | denyTools: ${cfg.denyTools.length}`);
     console.log(`fingerprint: ${cfg.tokenFingerprint ?? "unknown"}`);
+    void refreshBridgeTools(cfg, true).then((reg) => {
+      if (reg.size > 0) {
+        console.log(`federated : +${reg.size} bridge tools (${[...reg.keys()].join(", ")})`);
+      }
+    });
   });
 }
 

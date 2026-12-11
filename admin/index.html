@@ -358,6 +358,20 @@
     white-space: nowrap; z-index: 50; box-shadow: 0 6px 18px rgba(0,0,0,0.35);
     pointer-events: none;
   }
+  .sw-wrap { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; color: var(--ink); user-select: none; }
+  .sw { position: relative; display: inline-block; width: 34px; height: 19px; flex-shrink: 0; }
+  .sw input { opacity: 0; width: 0; height: 0; }
+  .sw-slider {
+    position: absolute; inset: 0; border-radius: 999px;
+    background: var(--line-strong); transition: .18s ease;
+  }
+  .sw-slider::before {
+    content: ""; position: absolute; left: 2.5px; top: 2.5px; width: 14px; height: 14px;
+    border-radius: 50%; background: #fff; transition: .18s ease; box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+  }
+  .sw input:checked + .sw-slider { background: var(--ok); }
+  .sw.auth input:checked + .sw-slider { background: var(--accent); }
+  .sw input:checked + .sw-slider::before { transform: translateX(15px); }
 
   /* Tools Controls & List */
   .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
@@ -707,6 +721,7 @@
         <button id="cat-desktop" class="ghost">Desktop (5)</button>
         <button id="cat-integrity" class="ghost">Integrity &amp; Git (15)</button>
         <button id="cat-network" class="ghost" data-i18n="tools.catNetwork">Network &amp; อื่นๆ (4)</button>
+        <button id="cat-custom" class="ghost">🧩 Custom / Bridge (0)</button>
         <button id="refresh" class="btn-xs" data-i18n="btn.refresh">🔄 รีเฟรช</button>
       </div>
 
@@ -747,12 +762,20 @@
           <div class="panel-title" id="bridges-title">🧩 ส่วนขยาย &amp; Local MCP Bridges (Extensions)</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn-xs" onclick="copyWinhelmToken()" title="Copy ~/.winhelm/auth-token">🔑 Copy Auth Token</button>
+            <button class="btn-xs primary" onclick="discoverIdeMcps()" id="btn-discover-mcp">🔍 Auto-Import IDE MCPs</button>
             <button class="btn-xs primary" onclick="quickAddBrowse()" id="btn-quick-browse">🌐 + OpenCode Browse</button>
             <button class="btn-xs" onclick="toggleBridgeForm()" id="btn-add-bridge">➕ Add Bridge</button>
             <button class="btn-xs success" onclick="bridgesAction('start')">▶️ Start Bridges</button>
             <button class="btn-xs" onclick="bridgesAction('restart')">🔄 Restart</button>
             <button class="btn-xs danger-outline" onclick="bridgesAction('stop')">⏹️ Stop</button>
           </div>
+        </div>
+        <div id="discover-box" style="display:none;padding:12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--accent);background:var(--accent-soft)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <b style="font-size:13px">🔍 Discovered Local IDE MCPs (stdio)</b>
+            <button class="btn-xs" onclick="el('discover-box').style.display='none'">✕ Close</button>
+          </div>
+          <div id="discover-list" class="kv-list"></div>
         </div>
         <div id="bridge-form" style="display:none;padding:12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--line);background:var(--code)">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:10px">
@@ -797,10 +820,16 @@
             </div>
           </div>
           <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
-              <input type="checkbox" id="br-auth" checked>
-              <span>🔒 Require Bearer Auth (<code>~/.winhelm/auth-token</code>)</span>
-            </label>
+            <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+                <input type="checkbox" id="br-auth" checked>
+                <span>🔒 Require Bearer Auth (<code>~/.winhelm/auth-token</code>)</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer" title="Merge this bridge's tools into the main WinHelm Gateway (/mcp)">
+                <input type="checkbox" id="br-expose">
+                <span>🌐 Expose in Main Gateway (<code>/mcp</code>)</span>
+              </label>
+            </div>
             <div style="display:flex;gap:8px">
               <button class="btn-xs" onclick="toggleBridgeForm(false)">Cancel</button>
               <button class="btn-xs primary" onclick="saveBridge()">💾 Save &amp; Start</button>
@@ -1541,6 +1570,8 @@ async function loadSchemaV2() {
     schemaFolders = Array.isArray(res.folders) ? res.folders.map(f => ({ ...f })) : [];
     schemaDirty = false;
     el('tab-tools-count').textContent = res.tools.length;
+    if (el('cat-all')) el('cat-all').textContent = t(`ทั้งหมด (${res.tools.length})`, `All (${res.tools.length})`);
+    if (el('cat-custom')) el('cat-custom').textContent = `🧩 Custom / Bridge (${res.customCount || 0})`;
     el('schema-mode-text').textContent = res.schemaMode === 'v2' ? t('Schema v2 (สมบูรณ์)', 'Schema v2 (Ready)') : 'Legacy';
     el('schema-mode-text').style.color = res.schemaMode === 'v2' ? 'var(--ok)' : 'var(--warn)';
     el('current-preset-text').textContent = (res.profilePreset || 'POWER').toUpperCase();
@@ -1564,7 +1595,7 @@ function renderSchemaCards() {
     [t('🟢 Auto (พร้อมใช้ทันที)', '🟢 Auto (Instant)'), autoC, t('ไม่ต้องรออนุมัติ', 'No approval needed')],
     [t('🟡 Ask (ต้องขอยืนยัน)', '🟡 Ask (Confirm)'), askC, t('ถามสิทธิ์ก่อนรัน', 'Prompts before run')],
     [t('🔴 Off (ปิดการใช้งาน)', '🔴 Off (Disabled)'), offC, t('ซ่อนไม่ให้ Agent เห็น', 'Hidden from Agent')],
-    [t('📦 รวมทั้งหมด', '📦 Total'), schemaData.totalTools, 'WinHelm Canonical Tools'],
+    [t('📦 รวมทั้งหมด', '📦 Total'), schemaData.totalTools, schemaData.customCount ? `56 Core + ${schemaData.customCount} Custom` : 'WinHelm Canonical Tools'],
   ].map(([lbl, val, hint]) => `<div class="card"><b>${val}</b><span>${lbl} · ${hint}</span></div>`).join('');
 
   el('save').disabled = !schemaDirty;
@@ -1583,6 +1614,7 @@ function visibleSchemaTools() {
     if (schemaCategory === 'desktop') return t.category === 'Desktop';
     if (schemaCategory === 'integrity') return ['Integrity', 'Git', 'Analysis'].includes(t.category);
     if (schemaCategory === 'network') return ['Network', 'Governance'].includes(t.category);
+    if (schemaCategory === 'custom') return Boolean(t.isCustom || t.category === 'Custom Bridge');
     return true;
   });
 }
@@ -1596,14 +1628,14 @@ function renderSchemaList() {
   const approvalMode = el('approval-mode-select').value;
   el('list').innerHTML = filtered.length ? filtered.map((tItem) => {
     const cur = schemaPolicy.get(tItem.name) || 'auto';
-    const isTrustedActive = approvalMode === 'trusted' && cur === 'auto' && !['R0', 'R1'].includes(tItem.risk);
+    const isTrustedActive = !tItem.isCustom && approvalMode === 'trusted' && cur === 'auto' && !['R0', 'R1'].includes(tItem.risk);
     const sel = v => cur === v ? ' checked' : '';
     const cls = v => cur === v ? ` sel-${v}` : '';
     return `<div class="tool-row">
       <div>
         <div class="tool-name">
           <span>${esc(tItem.name)}</span>
-          <span class="tag-cat">${esc(tItem.category)}</span>
+          <span class="tag-cat">${esc(tItem.isCustom && tItem.bridgeName ? `Bridge: ${tItem.bridgeName}` : tItem.category)}</span>
           <span class="tag-risk">${esc(tItem.risk)}</span>
           ${tItem.isDangerous ? `<span class="tag-danger">${t('อันตราย', 'Dangerous')}</span>` : ''}
           ${isTrustedActive ? `<button type="button" class="tag-trusted" data-untrust="${esc(tItem.name)}" title="${t('กำลังรันอัตโนมัติในโหมด Trusted — คลิกเพื่อปลดกลับเป็น Ask', 'Running auto under Trusted mode — click to revert to Ask')}">${t('⚡ Trusted ×', '⚡ Trusted ×')}</button>` : ''}
@@ -1612,7 +1644,7 @@ function renderSchemaList() {
       </div>
       <div class="radios">
         <label class="${cls('auto').trim()}"><input type="radio" name="sch_${esc(tItem.name)}" value="auto"${sel('auto')}>🟢 Auto</label>
-        <label class="${cls('ask').trim()}"><input type="radio" name="sch_${esc(tItem.name)}" value="ask"${sel('ask')}>🟡 Ask</label>
+        ${tItem.isCustom ? '' : `<label class="${cls('ask').trim()}"><input type="radio" name="sch_${esc(tItem.name)}" value="ask"${sel('ask')}>🟡 Ask</label>`}
         <label class="${cls('off').trim()}"><input type="radio" name="sch_${esc(tItem.name)}" value="off"${sel('off')}>🔴 Off</label>
       </div>
     </div>`;
@@ -1648,7 +1680,7 @@ function renderSchemaList() {
   });
 }
 
-const cats = ['all', 'terminal', 'filesystem', 'system', 'desktop', 'integrity', 'network'];
+const cats = ['all', 'terminal', 'filesystem', 'system', 'desktop', 'integrity', 'network', 'custom'];
 cats.forEach(c => {
   const btn = el('cat-' + c);
   if (btn) btn.onclick = () => {
@@ -1849,20 +1881,27 @@ async function loadServices() {
         const authBadge = b.requireAuth
           ? `<span class="badge badge-info" title="Requires Authorization: Bearer <auth-token>">🔒 Auth</span>`
           : `<span class="badge" title="No Bearer token required">🔓 Open</span>`;
+        const exposeBadge = b.exposeInMainGateway
+          ? `<span class="badge badge-ok" title="Merged into main WinHelm Gateway (/mcp)">🌐 Main /mcp</span>`
+          : '';
         return `
           <div class="kv-row">
             <div class="kv-info">
-              <span class="kv-key">${esc(b.name)} ${statusBadge} ${authBadge}</span>
+              <span class="kv-key">${esc(b.name)} ${statusBadge} ${authBadge} ${exposeBadge}</span>
               <span class="kv-val">${displayUrl}${esc(tsText)} <span class="sub">(${esc(typeLabel)} · ${esc(b.target)})</span></span>
             </div>
-            <div class="kv-actions" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <label class="preset-pill" style="cursor:pointer;margin:0" title="Enable or disable this bridge">
-                <input type="checkbox" ${b.enabled ? 'checked' : ''} onchange="toggleBridge('${esc(b.name)}', this.checked)">
-                <span>${t('เปิดใช้งาน', 'Active')}</span>
+            <div class="kv-actions" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+              <label class="sw-wrap" title="Enable or disable this bridge">
+                <span class="sw"><input type="checkbox" ${b.enabled ? 'checked' : ''} onchange="toggleBridge('${esc(b.name)}', this.checked)"><span class="sw-slider"></span></span>
+                <span>${t('เปิดใช้', 'Active')}</span>
               </label>
-              <label class="preset-pill" style="cursor:pointer;margin:0" title="Require Authorization: Bearer <auth-token>">
-                <input type="checkbox" ${b.requireAuth ? 'checked' : ''} onchange="toggleBridgeAuth('${esc(b.name)}', this.checked)">
-                <span>🔒 ${t('ใช้ Token', 'Require Token')}</span>
+              <label class="sw-wrap" title="Require Authorization: Bearer <auth-token>">
+                <span class="sw auth"><input type="checkbox" ${b.requireAuth ? 'checked' : ''} onchange="toggleBridgeAuth('${esc(b.name)}', this.checked)"><span class="sw-slider"></span></span>
+                <span>🔒 ${t('Token', 'Auth')}</span>
+              </label>
+              <label class="sw-wrap" title="Merge this bridge's tools into the main WinHelm Gateway (/mcp)">
+                <span class="sw"><input type="checkbox" ${b.exposeInMainGateway ? 'checked' : ''} onchange="toggleBridgeExpose('${esc(b.name)}', this.checked)"><span class="sw-slider"></span></span>
+                <span>🌐 ${t('รวมเข้า /mcp', 'Main /mcp')}</span>
               </label>
               <button class="btn-xs danger-outline" onclick="deleteBridge('${esc(b.name)}')" title="Remove">🗑️</button>
             </div>
@@ -1935,11 +1974,63 @@ async function copyWinhelmToken() {
   } catch (err) { show('err', err.message); }
 }
 
+async function discoverIdeMcps() {
+  const box = el('discover-box');
+  const listEl = el('discover-list');
+  box.style.display = '';
+  listEl.innerHTML = `<div class="sub">${t('กำลังสแกน MCP จาก IDE บนเครื่อง...', 'Scanning local IDE MCP configs...')}</div>`;
+  try {
+    const r = await api('/api/bridges/discover');
+    const items = Array.isArray(r.discovered) ? r.discovered : [];
+    if (!items.length) {
+      listEl.innerHTML = `<div class="sub">${t('ไม่พบ stdio MCP ใน Antigravity / Claude / Cursor / Windsurf', 'No stdio MCP servers found in local IDE configs.')}</div>`;
+      return;
+    }
+    listEl.innerHTML = items.map((m) => `
+      <div class="kv-row" style="background:var(--card)">
+        <div class="kv-info">
+          <span class="kv-key">${esc(m.name)} <span class="badge">${esc(m.source)}</span>${m.disabledInIde ? ` <span class="badge badge-warn">Disabled in IDE</span>` : ''}</span>
+          <span class="kv-val"><code>${esc(m.command)} ${esc((m.args || []).join(' '))}</code>${m.hasEnv ? ` <span class="sub">(env: ${esc(m.envKeys.join(', '))})</span>` : ''}</span>
+        </div>
+        <div class="kv-actions" style="display:flex;gap:6px">
+          ${m.alreadyAdded
+            ? `<span class="badge badge-ok">✔ Added</span>`
+            : `<button class="btn-xs primary" onclick="importIdeMcp('${esc(m.name)}', '${esc(m.sourceFile).replace(/\\/g, '\\\\')}', false)">➕ Import (Local)</button>
+               <button class="btn-xs success" onclick="importIdeMcp('${esc(m.name)}', '${esc(m.sourceFile).replace(/\\/g, '\\\\')}', true)">🌐 Import + Tailnet</button>`}
+        </div>
+      </div>`).join('');
+  } catch (err) {
+    listEl.innerHTML = `<div class="sub" style="color:var(--deny)">${esc(err.message)}</div>`;
+  }
+}
+
+async function importIdeMcp(name, sourceFile, exposeTailnet) {
+  show('ok', `กำลังนำเข้า ${name}...`);
+  try {
+    await api('/api/bridges/import', {
+      method: 'POST',
+      body: JSON.stringify({ name, sourceFile, exposeTailnet, requireAuth: true }),
+    });
+    show('ok', `นำเข้าและเปิดใช้งาน ${name} เรียบร้อยแล้ว`);
+    await discoverIdeMcps();
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
 async function toggleBridgeAuth(name, requireAuth) {
   show('ok', `กำลัง${requireAuth ? 'เปิด' : 'ปิด'} Bearer Auth สำหรับ ${name}...`);
   try {
     await api('/api/bridges/toggle', { method: 'POST', body: JSON.stringify({ name, requireAuth }) });
     show('ok', `${requireAuth ? 'เปิด' : 'ปิด'} Bearer Auth สำหรับ ${name} เรียบร้อยแล้ว`);
+    await loadServices();
+  } catch (err) { show('err', err.message); }
+}
+
+async function toggleBridgeExpose(name, exposeInMainGateway) {
+  show('ok', `กำลัง${exposeInMainGateway ? 'รวม' : 'แยก'} ${name} กับ Main Gateway (/mcp)...`);
+  try {
+    await api('/api/bridges/toggle', { method: 'POST', body: JSON.stringify({ name, exposeInMainGateway }) });
+    show('ok', `${exposeInMainGateway ? 'รวม' : 'แยก'} ${name} เรียบร้อยแล้ว`);
     await loadServices();
   } catch (err) { show('err', err.message); }
 }
@@ -1978,6 +2069,7 @@ async function saveBridge() {
     targetExePath: el('br-exe').value.trim(),
     targetPort: Number(el('br-tport').value || 0) || null,
     requireAuth: Boolean(el('br-auth')?.checked),
+    exposeInMainGateway: Boolean(el('br-expose')?.checked),
   };
   try {
     await api('/api/bridges/save', { method: 'POST', body: JSON.stringify(payload) });

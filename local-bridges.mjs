@@ -229,9 +229,13 @@ function createStdioMcpBridgeServer(bridge) {
   const sessions = new Map();
 
   function spawnSession(sessionId) {
+    const childEnv = bridge.env && typeof bridge.env === "object"
+      ? { ...process.env, ...bridge.env }
+      : process.env;
     const child = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      env: childEnv,
     });
     const pending = new Map();
     let buffer = "";

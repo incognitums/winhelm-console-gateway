@@ -1186,6 +1186,7 @@ async function handleApi(req, res, url) {
     if (!target) return json(res, 404, { ok: false, error: `bridge '${name}' not found in config.json` });
     if (typeof body?.enabled === "boolean") target.enabled = body.enabled;
     if (typeof body?.requireAuth === "boolean") target.requireAuth = body.requireAuth;
+    if (typeof body?.exposeInMainGateway === "boolean") target.exposeInMainGateway = body.exposeInMainGateway;
     await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
     if (target.enabled === false && Number(target.tailscaleServePort) > 0) {
       await new Promise((resolve) => {
@@ -1196,7 +1197,107 @@ async function handleApi(req, res, url) {
     }
     await stopBridgesProcess();
     const resBr = await startBridgesProcess();
-    return json(res, 200, { ok: true, name, enabled: target.enabled !== false, requireAuth: Boolean(target.requireAuth), bridges: resBr });
+    const gwRes = typeof body?.exposeInMainGateway === "boolean" ? await restartGateway() : null;
+    return json(res, 200, { ok: true, name, enabled: target.enabled !== false, requireAuth: Boolean(target.requireAuth), exposeInMainGateway: Boolean(target.exposeInMainGateway), bridges: resBr, gateway: gwRes });
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/bridges/discover") {
+    const cfg = await loadConfig();
+    const existing = new Set((Array.isArray(cfg.localBridges) ? cfg.localBridges : []).map((b) => String(b?.name || "").toLowerCase()));
+    const home = os.homedir();
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    const candidates = [
+      { source: "Antigravity", file: path.join(home, ".gemini", "config", "mcp_config.json") },
+      { source: "Antigravity (legacy)", file: path.join(home, ".gemini", "antigravity", "mcp_config.json") },
+      { source: "Claude Desktop", file: path.join(appData, "Claude", "claude_desktop_config.json") },
+      { source: "Cursor", file: path.join(home, ".cursor", "mcp.json") },
+      { source: "Windsurf", file: path.join(home, ".codeium", "windsurf", "mcp_config.json") },
+    ];
+    const discovered = [];
+    const seen = new Set();
+    for (const c of candidates) {
+      if (!existsSync(c.file)) continue;
+      try {
+        const raw = JSON.parse(await readFile(c.file, "utf8"));
+        const servers = raw?.mcpServers && typeof raw.mcpServers === "object" ? raw.mcpServers : {};
+        for (const [name, entry] of Object.entries(servers)) {
+          if (!entry || typeof entry !== "object" || !entry.command) continue;
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          discovered.push({
+            name,
+            source: c.source,
+            command: String(entry.command),
+            args: Array.isArray(entry.args) ? entry.args.map(String) : [],
+            hasEnv: Boolean(entry.env && Object.keys(entry.env).length > 0),
+            envKeys: entry.env ? Object.keys(entry.env) : [],
+            disabledInIde: Boolean(entry.disabled),
+            alreadyAdded: existing.has(key),
+            sourceFile: c.file,
+          });
+        }
+      } catch {}
+    }
+    return json(res, 200, { ok: true, discovered });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/bridges/import") {
+    const body = await readJsonBody(req);
+    const name = String(body?.name || "").trim();
+    const sourceFile = String(body?.sourceFile || "").trim();
+    if (!name || !/^[a-zA-Z0-9._-]+$/.test(name)) {
+      return json(res, 400, { ok: false, error: "invalid bridge name" });
+    }
+    const cfg = await loadConfig();
+    if (!Array.isArray(cfg.localBridges)) cfg.localBridges = [];
+    if (cfg.localBridges.some((b) => String(b?.name || "").toLowerCase() === name.toLowerCase())) {
+      return json(res, 409, { ok: false, error: `bridge '${name}' already exists` });
+    }
+    let command = String(body?.command || "").trim();
+    let args = Array.isArray(body?.args) ? body.args.map(String) : [];
+    let env = null;
+    if (sourceFile && existsSync(sourceFile)) {
+      try {
+        const raw = JSON.parse(await readFile(sourceFile, "utf8"));
+        const srcEntry = raw?.mcpServers?.[name];
+        if (srcEntry?.command) {
+          command = String(srcEntry.command);
+          args = Array.isArray(srcEntry.args) ? srcEntry.args.map(String) : [];
+          if (srcEntry.env && typeof srcEntry.env === "object") env = srcEntry.env;
+        }
+      } catch {}
+    }
+    if (!command) return json(res, 400, { ok: false, error: "command not found for imported MCP" });
+
+    const usedPorts = new Set(cfg.localBridges.map((b) => Number(b?.listenPort || 0)).filter(Boolean));
+    let listenPort = 19991;
+    while (usedPorts.has(listenPort) || (await portListening(listenPort))) listenPort++;
+
+    let tailscaleServePort = null;
+    if (body?.exposeTailnet) {
+      const usedTs = new Set(cfg.localBridges.map((b) => Number(b?.tailscaleServePort || 0)).filter(Boolean));
+      let tsPort = 8448;
+      while (usedTs.has(tsPort)) tsPort++;
+      tailscaleServePort = tsPort;
+    }
+
+    const entry = {
+      name,
+      type: "stdio",
+      listenPort,
+      command,
+      args,
+      ...(env ? { env } : {}),
+      ...(tailscaleServePort ? { tailscaleServePort } : {}),
+      enabled: true,
+      requireAuth: body?.requireAuth !== false,
+    };
+    cfg.localBridges.push(entry);
+    await writeFile(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+    await stopBridgesProcess();
+    const resBr = await startBridgesProcess();
+    return json(res, 200, { ok: true, bridge: entry, bridges: resBr });
   }
 
   if (req.method === "POST" && url.pathname === "/api/bridges/save") {
@@ -1212,7 +1313,13 @@ async function handleApi(req, res, url) {
       return json(res, 400, { ok: false, error: "listenPort must be between 1024 and 65535" });
     }
 
-    const entry = { name, listenPort, enabled: body?.enabled !== false, requireAuth: Boolean(body?.requireAuth) };
+    const entry = {
+      name,
+      listenPort,
+      enabled: body?.enabled !== false,
+      requireAuth: Boolean(body?.requireAuth),
+      exposeInMainGateway: Boolean(body?.exposeInMainGateway),
+    };
     if (tsPort) {
       if (!Number.isInteger(tsPort) || tsPort < 1024 || tsPort > 65535) {
         return json(res, 400, { ok: false, error: "tailscaleServePort must be between 1024 and 65535" });
@@ -1296,6 +1403,7 @@ async function handleApi(req, res, url) {
             tailscaleServePort: Number(b?.tailscaleServePort || 0) || null,
             enabled: b?.enabled !== false,
             requireAuth: Boolean(b?.requireAuth),
+            exposeInMainGateway: Boolean(b?.exposeInMainGateway),
             running,
             target: b?.command ? `${b.command} ${(b.args || []).join(" ")}`.trim() : (b?.targetExePath || (b?.targetPort ? `127.0.0.1:${b.targetPort}` : "")),
           };
@@ -1550,6 +1658,76 @@ async function handleApi(req, res, url) {
     return json(res, 400, { error: "unknown action" });
   }
 
+async function fetchCustomBridgeTools(gwCfg) {
+  const bridges = Array.isArray(gwCfg?.localBridges)
+    ? gwCfg.localBridges.filter((b) => b && b.enabled !== false && b.exposeInMainGateway === true && Number(b.listenPort) > 0)
+    : [];
+  if (!bridges.length) return [];
+
+  const allowList = Array.isArray(gwCfg?.allowTools) ? gwCfg.allowTools : [];
+  const denyList = Array.isArray(gwCfg?.denyTools) ? gwCfg.denyTools : [];
+  const matches = (pat, name) => pat === name || (typeof pat === "string" && pat.endsWith("*") && name.startsWith(pat.slice(0, -1)));
+  const isAllowed = (name) => !denyList.some((p) => matches(p, name)) && allowList.some((p) => matches(p, name));
+
+  const canonicalNames = new Set(CANONICAL_TOOLS.map((t) => t.name));
+  const out = [];
+  const seen = new Set();
+
+  for (const bridge of bridges) {
+    try {
+      const port = Number(bridge.listenPort);
+      const authHeaders = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+      if (bridge.requireAuth) {
+        const tok = (typeof bridge.authToken === "string" && bridge.authToken.trim()) || getUpstreamAuthToken(gwCfg);
+        if (tok) authHeaders.authorization = `Bearer ${tok}`;
+      }
+      const initRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: authHeaders,
+        signal: AbortSignal.timeout(4000),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "winhelm-admin", version: "1.0.0" } },
+        }),
+      });
+      if (!initRes.ok) continue;
+      const sid = initRes.headers.get("mcp-session-id");
+      const listRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: { ...authHeaders, ...(sid ? { "mcp-session-id": sid } : {}) },
+        signal: AbortSignal.timeout(4000),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      });
+      if (!listRes.ok) continue;
+      const raw = await listRes.text();
+      const obj = raw.includes("data:")
+        ? JSON.parse(raw.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n"))
+        : JSON.parse(raw);
+      const prefix = typeof bridge.toolPrefix === "string" ? bridge.toolPrefix.trim() : "";
+      for (const t of obj?.result?.tools || []) {
+        if (!t?.name) continue;
+        const exposedName = prefix && !t.name.startsWith(prefix) ? `${prefix}${t.name}` : t.name;
+        if (canonicalNames.has(exposedName) || seen.has(exposedName)) continue;
+        seen.add(exposedName);
+        out.push({
+          name: exposedName,
+          category: "Custom Bridge",
+          bridgeName: String(bridge.name || `bridge-${port}`),
+          risk: "Bridge",
+          desc: String(t.description || `Custom tool from ${bridge.name}`),
+          descEn: String(t.description || `Custom tool from ${bridge.name}`),
+          isDangerous: false,
+          isCustom: true,
+          policy: isAllowed(exposedName) ? "auto" : "off",
+        });
+      }
+    } catch {}
+  }
+  return out;
+}
+
   if (req.method === "GET" && url.pathname === "/api/schema-v2") {
     const coreConfig = await loadWinHelmConfig();
     const isV2 = coreConfig?.schemaVersion === 2;
@@ -1578,6 +1756,9 @@ async function handleApi(req, res, url) {
     });
 
     const gwCfg = await loadConfig().catch(() => ({}));
+    const customTools = await fetchCustomBridgeTools(gwCfg);
+    const mergedTools = [...toolsWithPolicy, ...customTools];
+
     return json(res, 200, {
       schemaMode: isV2 ? "v2" : "legacy",
       profilePreset,
@@ -1585,8 +1766,10 @@ async function handleApi(req, res, url) {
       folders,
       approvalMode: coreConfig?.approval?.mode || "smart",
       approvalUiMode: gwCfg?.approvalUiMode === "console_only" ? "console_only" : "tray_dialog",
-      tools: toolsWithPolicy,
-      totalTools: CANONICAL_TOOLS.length,
+      tools: mergedTools,
+      totalTools: mergedTools.length,
+      canonicalCount: CANONICAL_TOOLS.length,
+      customCount: customTools.length,
       configPath: resolveWinHelmConfigPath(),
     });
   }
@@ -1651,8 +1834,24 @@ async function handleApi(req, res, url) {
 
     const savedCore = await saveWinHelmConfig(v2Config);
 
-    const allowTools = [];
-    const denyTools = [];
+    const existingGwCfg = await loadConfig();
+    const canonicalNames = new Set(CANONICAL_TOOLS.map((t) => t.name));
+    const customTools = await fetchCustomBridgeTools(existingGwCfg);
+    const customToolNames = new Set(customTools.map((t) => t.name));
+
+    const preservedCustomAllow = (Array.isArray(existingGwCfg.allowTools) ? existingGwCfg.allowTools : []).filter(
+      (n) => !canonicalNames.has(n) && !customToolNames.has(n),
+    );
+    const preservedCustomDeny = (Array.isArray(existingGwCfg.denyTools) ? existingGwCfg.denyTools : []).filter(
+      (n) => !canonicalNames.has(n) && !customToolNames.has(n),
+    );
+    const allowTools = [...preservedCustomAllow];
+    const denyTools = [...preservedCustomDeny];
+    for (const ct of customTools) {
+      const pol = incomingPolicy[ct.name] || ct.policy || "auto";
+      if (pol === "off") denyTools.push(ct.name);
+      else allowTools.push(ct.name);
+    }
     for (const tool of CANONICAL_TOOLS) {
       const pol = incomingPolicy[tool.name] || fullToolPolicy[tool.name] || (terminalMode === "off" ? "off" : "auto");
       if (pol === "off") {
