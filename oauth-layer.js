@@ -87,17 +87,21 @@ function redirectWithError(res, { redirectUri, error, description, state }) {
  *        exist in the store; the store is the authority for its secret and redirect list.
  * @param {string} [options.clientId]  Legacy single-client form, kept for compatibility.
  */
-export function createOAuthLayer({ store, authority, clientIds, clientId }) {
+export function createOAuthLayer({ store, authority, clientIds, clientId, getClientIds }) {
   if (!store) throw new Error("store required");
   if (typeof authority !== "string" || !/^https:\/\/[^/]+$/.test(authority)) {
     throw new Error("authority must be https://<host> with no trailing slash");
   }
-  const admitted = new Set(
-    (Array.isArray(clientIds) && clientIds.length ? clientIds : [clientId])
-      .filter((id) => typeof id === "string" && id.length > 0),
-  );
-  if (admitted.size === 0) throw new Error("at least one client id is required");
-  const isAdmitted = (id) => typeof id === "string" && admitted.has(id);
+  const initialIds = (Array.isArray(clientIds) && clientIds.length ? clientIds : [clientId])
+    .filter((id) => typeof id === "string" && id.length > 0);
+  if (initialIds.length === 0 && typeof getClientIds !== "function") {
+    throw new Error("at least one client id is required");
+  }
+  const isAdmitted = (id) => {
+    if (typeof id !== "string" || !id) return false;
+    const current = typeof getClientIds === "function" ? getClientIds() : initialIds;
+    return Array.isArray(current) && current.includes(id);
+  };
 
   const resource = `${authority}/mcp`;
   const issuer = authority;

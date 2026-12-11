@@ -575,7 +575,18 @@ function forward(req, res, cfg, upstreamPath, body, filterTools = false) {
 async function main() {
   if (process.argv.includes("--issue-token")) return issueToken(process.argv.includes("--reveal"));
 
-  const cfg = loadConfig();
+  let cfg = loadConfig();
+  let lastConfigReloadAt = Date.now();
+  const getFreshConfig = () => {
+    const now = Date.now();
+    if (now - lastConfigReloadAt > 1500) {
+      try {
+        cfg = loadConfig();
+      } catch {}
+      lastConfigReloadAt = now;
+    }
+    return cfg;
+  };
   const rateOk = makeRateLimiter();
   const oauthEnabled = Boolean(cfg.oauth?.enabled);
   const expected = cfg.tokenSha256 ? Buffer.from(cfg.tokenSha256, "hex") : null;
@@ -598,6 +609,7 @@ async function main() {
       store: new RegistrationStore({ storePath }),
       authority: cfg.oauth.authority,
       clientIds: cfg.oauth.clientIds,
+      getClientIds: () => getFreshConfig().oauth?.clientIds ?? [],
     });
     console.log(`oauth      : enabled, authority=${cfg.oauth.authority}, clients=${cfg.oauth.clientIds.join(",")}`);
     console.log(`oauth store: ${storePath}`);
@@ -732,7 +744,8 @@ async function main() {
       }
     }
 
-    const blocked = findDisallowedCall(body, cfg);
+    const liveCfg = getFreshConfig();
+    const blocked = findDisallowedCall(body, liveCfg);
     if (blocked) {
       console.log(`${new Date().toISOString()} ${safeLog(ip)} ${safeLog(req.method)} ${safeLog(url.pathname)} 200 tool=${safeLog(blocked.name)} DENIED`);
       res.writeHead(200, { "content-type": "application/json" });
@@ -746,14 +759,14 @@ async function main() {
 
     const toolsListReq = isToolsListRequest(body);
     if (toolsListReq) {
-      await refreshBridgeTools(cfg, false);
+      await refreshBridgeTools(liveCfg, false);
     }
 
     // Route tools/call targeting an exposed Local Bridge directly to that bridge
     if (parsedBody && !Array.isArray(parsedBody) && parsedBody.method === "tools/call") {
       const requestedName = parsedBody.params && typeof parsedBody.params.name === "string" ? parsedBody.params.name : "";
       if (requestedName && !bridgeToolRegistry.has(requestedName)) {
-        await refreshBridgeTools(cfg, false);
+        await refreshBridgeTools(liveCfg, false);
       }
       const targetEntry = requestedName ? bridgeToolRegistry.get(requestedName) : undefined;
       if (targetEntry) {
@@ -793,12 +806,12 @@ async function main() {
     const forwarded = new URLSearchParams(url.searchParams);
     for (const key of ["token", "access_token", "auth"]) forwarded.delete(key);
     const query = forwarded.toString();
-    const upstreamPath = new URL(cfg.upstreamUrl).pathname + (query ? `?${query}` : "");
+    const upstreamPath = new URL(liveCfg.upstreamUrl).pathname + (query ? `?${query}` : "");
 
     res.on("close", () => {
       console.log(`${new Date().toISOString()} ${ip} ${req.method} ${url.pathname} ${res.statusCode}`);
     });
-    forward(req, res, cfg, upstreamPath, body, toolsListReq);
+    forward(req, res, liveCfg, upstreamPath, body, toolsListReq);
     } catch (err) {
       console.log(`${new Date().toISOString()} request failed: ${err?.message ?? err}`);
       if (!res.headersSent) {
