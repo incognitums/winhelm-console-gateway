@@ -325,16 +325,20 @@ function Copy-InviteToClipboard {
 
 function Test-AdminProcess {
     $p = Get-ProcInfo -PidFile $script:Paths.AdminPid
-    if (-not $p) { return $null }
-    if ($p.Name -notmatch '^node(\.exe)?$') { return $null }
-    if ($p.CommandLine -notmatch 'admin[\\/]admin-server\.mjs') { return $null }
-    $p
+    if ($p -and $p.Name -match '^node(\.exe)?$' -and $p.CommandLine -match 'admin[\\/]admin-server\.mjs') {
+        return $p
+    }
+    $listeners = @(Get-AdminListeners)
+    if ($listeners.Count -gt 0) {
+        return [pscustomobject]@{ Id = $listeners[0] }
+    }
+    return $null
 }
 
-# The pid file can be stale, leaving a previous console holding port 18779 and answering with a
+# The pid file can be stale, leaving a previous console holding port 18789 and answering with a
 # token this process no longer has. So also look at whoever is listening there.
 function Get-AdminListeners {
-    @(Get-NetTCPConnection -State Listen -LocalPort 18779 -ErrorAction SilentlyContinue |
+    @(Get-NetTCPConnection -State Listen -LocalPort 18789 -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty OwningProcess -Unique |
         ForEach-Object {
             $c = Get-CimInstance Win32_Process -Filter "ProcessId=$_" -ErrorAction SilentlyContinue
@@ -350,6 +354,11 @@ function Stop-AdminConsole {
     if ($stopped) { Start-Sleep -Milliseconds 600 }
     Remove-Item -LiteralPath $script:Paths.AdminPid -Force -ErrorAction SilentlyContinue
     $stopped
+}
+
+function Stop-AdminConsoleAction {
+    $stopped = Stop-AdminConsole
+    if ($stopped) { 'Admin Console stopped (18789)' } else { 'Admin Console not running' }
 }
 
 function Open-AdminConsole {
@@ -618,6 +627,10 @@ $script:MiStopGw = New-Object System.Windows.Forms.ToolStripMenuItem '⏹️ Sto
 $script:MiStopGw.Add_Click({ Invoke-Action (Stop-Gateway) })
 [void]$script:Menu.Items.Add($script:MiStopGw)
 
+$script:MiStopAdmin = New-Object System.Windows.Forms.ToolStripMenuItem '⏹️ Stop Admin Console (18789)'
+$script:MiStopAdmin.Add_Click({ Invoke-Action (Stop-AdminConsoleAction) })
+[void]$script:Menu.Items.Add($script:MiStopAdmin)
+
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $script:MiPublicOn = New-Object System.Windows.Forms.ToolStripMenuItem 'Turn public endpoint ON (443)'
@@ -712,10 +725,6 @@ $script:MiValidate.Add_Click({
 })
 [void]$script:Menu.Items.Add($script:MiValidate)
 
-$script:MiAdmin = New-Object System.Windows.Forms.ToolStripMenuItem 'Open tool console (app window)'
-$script:MiAdmin.Add_Click({ Invoke-Action (Open-AdminConsole) })
-[void]$script:Menu.Items.Add($script:MiAdmin)
-
 $script:MiLogs = New-Object System.Windows.Forms.ToolStripMenuItem 'Open logs'
 $script:MiLogs.Add_Click({
     $target = if (Test-Path -LiteralPath $script:Paths.GatewayLog) { $script:Paths.GatewayLog } else { $script:Paths.IngressDir }
@@ -755,11 +764,12 @@ function Update-Ui {
     $gw = Test-GatewayProcess
     $core = Test-CoreProcess
     $ing = Test-IngressProcess
+    $admin = Test-AdminProcess
 
     $state = if ($ing) { 'public' } elseif ($gw -and $core) { 'local' } else { 'stopped' }
 
     $script:StatusItem.Text = "Core: $(if ($core) { "running (18790)" } else { 'stopped' }) | Gw: $(if ($gw) { "running (18788)" } else { 'stopped' })"
-    $script:StatusItem.Text += " | Public: $(if ($ing) { 'ON' } else { 'off' })"
+    $script:StatusItem.Text += " | Admin: $(if ($admin) { "running (18789)" } else { 'stopped' }) | Public: $(if ($ing) { 'ON' } else { 'off' })"
 
     # grants are read straight from the store; no secret material is touched
     $grantText = 'Grants: unknown'
@@ -809,6 +819,7 @@ function Update-Ui {
     $script:MiStopCore.Enabled = [bool]$core
     $script:MiStartGw.Enabled = -not $gw
     $script:MiStopGw.Enabled = [bool]$gw
+    $script:MiStopAdmin.Enabled = [bool]$admin
     $script:MiStartAll.Enabled = (-not $core -or -not $gw)
     $script:MiStopAll.Enabled = ([bool]$core -or [bool]$gw)
     $script:MiPublicOn.Enabled = -not $ing

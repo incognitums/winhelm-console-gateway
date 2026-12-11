@@ -1431,6 +1431,103 @@ async function handleApi(req, res, url) {
     });
   }
 
+  if (req.method === "GET" && url.pathname === "/api/opencode/version") {
+    const home = os.homedir();
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const binCandidates = [
+      path.join(home, ".opencode", "native", "opencode.exe"),
+      path.join(home, ".opencode", "bin", "opencode.exe"),
+      path.join(localAppData, "Programs", "@opencode-aidesktop", "resources", "opencode-cli.exe"),
+    ];
+    const nativeExe = path.join(home, ".opencode", "native", "opencode-native.exe");
+    const activeBin = binCandidates.find((p) => existsSync(p)) || null;
+    let localVersion = null;
+    if (activeBin) {
+      try {
+        localVersion = execFileSync(activeBin, ["--version"], { encoding: "utf8", timeout: 4000, windowsHide: true }).trim();
+      } catch {}
+    }
+    let serveStatus = { running: false, version: null, routeCount: 0 };
+    try {
+      const passFile = path.join(home, ".winhelm", "opencode-serve-password");
+      const pass = existsSync(passFile) ? readFileSync(passFile, "utf8").trim() : "";
+      const headers = pass ? { authorization: `Basic ${Buffer.from(`opencode:${pass}`).toString("base64")}` } : {};
+      const r = await fetch("http://127.0.0.1:4096/api/info", { headers, signal: AbortSignal.timeout(1500) });
+      if (r.ok) {
+        const info = await r.json();
+        serveStatus.running = true;
+        serveStatus.version = info?.version || null;
+      }
+      if (serveStatus.running) {
+        const oa = await fetch("http://127.0.0.1:4096/openapi.json", { headers, signal: AbortSignal.timeout(2500) });
+        if (oa.ok) {
+          const spec = await oa.json();
+          serveStatus.routeCount = Object.values(spec?.paths || {}).reduce((acc, m) => acc + Object.keys(m || {}).length, 0);
+        }
+      }
+    } catch {}
+    let latestRelease = null;
+    if (url.searchParams.get("remote") === "1") {
+      try {
+        const gh = await fetch("https://api.github.com/repos/anomalyco/opencode/releases/latest", {
+          headers: { accept: "application/vnd.github+json", "user-agent": "winhelm-console" },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (gh.ok) {
+          const rel = await gh.json();
+          latestRelease = { tag: rel?.tag_name || null, url: rel?.html_url || null, publishedAt: rel?.published_at || null };
+        }
+      } catch {}
+    }
+    return json(res, 200, {
+      ok: true,
+      activeBin,
+      hasNativeUpdater: existsSync(nativeExe),
+      localVersion,
+      serve: serveStatus,
+      latestRelease,
+    });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/opencode/update-and-test") {
+    const home = os.homedir();
+    const nativeExe = path.join(home, ".opencode", "native", "opencode-native.exe");
+    const bunBin = path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "npm", "node_modules", "bun", "bin", "bun.exe");
+    const bunCmd = existsSync(bunBin) ? bunBin : "bun";
+    const steps = [];
+
+    const runStep = (label, cmd, args, cwd) =>
+      new Promise((resolve) => {
+        const child = spawn(cmd, args, { cwd, windowsHide: true });
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d) => (out += d.toString("utf8")));
+        child.stderr.on("data", (d) => (err += d.toString("utf8")));
+        child.on("error", (e) => resolve({ label, ok: false, out: "", err: e.message }));
+        child.on("exit", (code) => resolve({ label, ok: code === 0, out: out.trim().slice(-600), err: err.trim().slice(-600) }));
+      });
+
+    if (existsSync(nativeExe)) {
+      steps.push(await runStep("opencode-native update", nativeExe, ["update"], path.dirname(nativeExe)));
+    }
+    if (existsSync("D:\\mcp\\opencode-tools-mcp\\package.json")) {
+      steps.push(await runStep("test opencode-tools-mcp (Mode 1)", bunCmd, ["run", "test"], "D:\\mcp\\opencode-tools-mcp"));
+    }
+    if (existsSync("D:\\mcp\\opencode-serve-mcp\\package.json")) {
+      steps.push(await runStep("test opencode-serve-mcp (Mode 2)", bunCmd, ["run", "test"], "D:\\mcp\\opencode-serve-mcp"));
+    }
+
+    const allOk = steps.every((s) => s.ok);
+    let bridgesRes = null;
+    let gwRes = null;
+    if (allOk) {
+      await stopBridgesProcess();
+      bridgesRes = await startBridgesProcess();
+      gwRes = await restartGateway();
+    }
+    return json(res, allOk ? 200 : 500, { ok: allOk, steps, bridges: bridgesRes, gateway: gwRes });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/funnel") {
     const body = await readJsonBody(req);
     const cfg = await loadConfig();

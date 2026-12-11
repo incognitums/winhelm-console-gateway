@@ -762,6 +762,8 @@
           <div class="panel-title" id="bridges-title">🧩 ส่วนขยาย &amp; Local MCP Bridges (Extensions)</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn-xs" onclick="copyWinhelmToken()" title="Copy ~/.winhelm/auth-token">🔑 Copy Auth Token</button>
+            <button class="btn-xs" onclick="checkOpenCodeVersion(true)" id="btn-oc-ver" title="Check local & GitHub OpenCode version">🔎 Check OpenCode</button>
+            <button class="btn-xs" onclick="runOpenCodeUpdateAndTest()" id="btn-oc-upd" title="Update opencode-native, run smoke tests, and reload Bridges + Gateway">🔄 Update &amp; Test</button>
             <button class="btn-xs primary" onclick="discoverIdeMcps()" id="btn-discover-mcp">🔍 Auto-Import IDE MCPs</button>
             <button class="btn-xs primary" onclick="quickAddBrowse()" id="btn-quick-browse">🌐 + OpenCode Browse</button>
             <button class="btn-xs" onclick="toggleBridgeForm()" id="btn-add-bridge">➕ Add Bridge</button>
@@ -777,6 +779,7 @@
           </div>
           <div id="discover-list" class="kv-list"></div>
         </div>
+        <div id="opencode-ver-bar" style="display:none;padding:10px 12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--line);background:var(--code);font-size:12.5px"></div>
         <div id="bridge-form" style="display:none;padding:12px;margin-bottom:12px;border-radius:10px;border:1px solid var(--line);background:var(--code)">
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:10px">
             <div>
@@ -1912,7 +1915,56 @@ async function loadServices() {
     }
 
     await loadLogs();
+    void checkOpenCodeVersion(false);
   } catch (err) { show('err', 'โหลดสถานะ Services ไม่สำเร็จ: ' + err.message); }
+}
+
+async function checkOpenCodeVersion(remote = false) {
+  const bar = el('opencode-ver-bar');
+  if (!bar) return;
+  try {
+    const r = await api(`/api/opencode/version?remote=${remote ? '1' : '0'}`);
+    if (!r.activeBin && !r.serve?.running) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = '';
+    const localV = r.localVersion || 'unknown';
+    const serveHtml = r.serve?.running
+      ? `<span class="badge badge-ok">opencode serve :4096 (${esc(r.serve.version || localV)} · ${r.serve.routeCount} OpenAPI routes)</span>`
+      : `<span class="badge">opencode serve :4096 (standby)</span>`;
+    let relHtml = '';
+    if (r.latestRelease?.tag) {
+      const cleanTag = String(r.latestRelease.tag).replace(/^v/, '');
+      const hasUpdate = localV && localV !== 'unknown' && !cleanTag.includes(localV) && !localV.includes(cleanTag);
+      relHtml = hasUpdate
+        ? ` <span class="badge badge-warn">⬆️ Latest: ${esc(r.latestRelease.tag)}</span>`
+        : ` <span class="badge badge-info">✔ Latest: ${esc(r.latestRelease.tag)}</span>`;
+    }
+    bar.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><b>⚡ OpenCode Runtime:</b> <code>${esc(localV)}</code> ${serveHtml}${relHtml}</div>
+      <span class="sub">${esc(r.activeBin || '')}</span>
+    </div>`;
+    if (remote) show('ok', `ตรวจสอบเวอร์ชัน OpenCode แล้ว (${localV})`);
+  } catch (err) {
+    if (remote) show('err', 'ตรวจเวอร์ชัน OpenCode ไม่สำเร็จ: ' + err.message);
+  }
+}
+
+async function runOpenCodeUpdateAndTest() {
+  const btn = el('btn-oc-upd');
+  if (btn) btn.disabled = true;
+  show('ok', 'กำลังรัน Update & Smoke Tests (Mode 1 + Mode 2) และรีโหลด Gateway...');
+  try {
+    const r = await api('/api/opencode/update-and-test', { method: 'POST', body: '{}' });
+    const summary = (r.steps || []).map((s) => `${s.ok ? '✔' : '✖'} ${s.label}`).join(' · ');
+    show('ok', `อัปเดตและทดสอบผ่านทั้งหมด: ${summary}`);
+    await loadServices();
+  } catch (err) {
+    show('err', 'Update & Test ไม่ผ่าน: ' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function svcAction(target, action) {
