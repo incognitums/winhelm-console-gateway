@@ -16,17 +16,19 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIM_SETVERSION, NIS_HIDDEN, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     HICON, HMENU, ICONINFO, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
     LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, MSG, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    MF_UNCHECKED, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -54,8 +56,10 @@ const IDM_COPY_CLIENT_SECRET_BASE: usize = 3000;
 struct AppState {
     root: PathBuf,
     hwnd: HWND,
+    msg_taskbar_created: u32,
     icon_stopped: HICON,
     icon_running: HICON,
+    icon_added: bool,
     last_running: Option<bool>,
     watchdog_enabled: bool,
     desired_running: bool,
@@ -157,9 +161,12 @@ fn build_nid(hwnd: HWND, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) 
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE;
+    nid.dwState = 0;
+    nid.dwStateMask = NIS_HIDDEN;
     nid.uCallbackMessage = WM_TRAY_ICON;
     nid.hIcon = icon;
+    nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     copy_wide_slice(&mut nid.szTip, tip);
     if let Some((title, msg)) = balloon {
         nid.uFlags |= NIF_INFO;
@@ -168,6 +175,25 @@ fn build_nid(hwnd: HWND, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) 
         copy_wide_slice(&mut nid.szInfo, msg);
     }
     nid
+}
+
+unsafe fn ensure_tray_icon_added(state: &mut AppState, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) {
+    let nid = build_nid(state.hwnd, icon, tip, balloon);
+    if !state.icon_added {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            Shell_NotifyIconW(NIM_SETVERSION, &nid);
+            state.icon_added = true;
+        }
+    } else if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            Shell_NotifyIconW(NIM_SETVERSION, &nid);
+            state.icon_added = true;
+        } else {
+            state.icon_added = false;
+        }
+    }
 }
 
 fn notify_balloon(state: &AppState, title: &str, msg: &str) {
@@ -196,9 +222,8 @@ fn refresh_tray_status(state: &mut AppState) {
         snap.active_grants
     );
     let icon = if running { state.icon_running } else { state.icon_stopped };
-    let nid = build_nid(state.hwnd, icon, &tip, None);
     unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        ensure_tray_icon_added(state, icon, &tip, None);
     }
     state.last_running = Some(running);
 }
@@ -493,7 +518,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             PostQuitMessage(0);
             0
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        m => {
+            let mut handled = false;
+            STATE.with(|cell| {
+                if let Some(ref mut st) = *cell.borrow_mut() {
+                    if st.msg_taskbar_created != 0 && m == st.msg_taskbar_created {
+                        st.icon_added = false;
+                        refresh_tray_status(st);
+                        handled = true;
+                    }
+                }
+            });
+            if handled { 0 } else { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
     }
 }
 
@@ -550,12 +587,15 @@ fn main() {
         };
         RegisterClassW(&wc);
 
+        let taskbar_msg_name = to_wide("TaskbarCreated");
+        let msg_taskbar_created = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
+
         let title = to_wide("WinHelm Tray");
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            WS_POPUP,
             0,
             0,
             0,
@@ -572,27 +612,30 @@ fn main() {
         let (icon_stopped, icon_running) = load_tray_icons(&root);
         let initial_snap = supervisor::collect_snapshot(&root);
         let desired_running = initial_snap.core_up || initial_snap.gateway_up || args.iter().any(|a| a == "--autostart-services");
+        let init_icon = if initial_snap.core_up && initial_snap.gateway_up { icon_running } else { icon_stopped };
 
-        let nid = build_nid(
+        let mut app_state = AppState {
+            root,
             hwnd,
-            if initial_snap.core_up && initial_snap.gateway_up { icon_running } else { icon_stopped },
+            msg_taskbar_created,
+            icon_stopped,
+            icon_running,
+            icon_added: false,
+            last_running: None,
+            watchdog_enabled: true,
+            desired_running,
+            last_heal: Instant::now(),
+            cached_clients: Vec::new(),
+        };
+        ensure_tray_icon_added(
+            &mut app_state,
+            init_icon,
             "WinHelm Supervisor & Tray",
             Some(("WinHelm Tray (Rust)", "Native Tray & Self-Healing Supervisor is active.")),
         );
-        Shell_NotifyIconW(NIM_ADD, &nid);
 
         STATE.with(|cell| {
-            *cell.borrow_mut() = Some(AppState {
-                root,
-                hwnd,
-                icon_stopped,
-                icon_running,
-                last_running: None,
-                watchdog_enabled: true,
-                desired_running,
-                last_heal: Instant::now(),
-                cached_clients: Vec::new(),
-            });
+            *cell.borrow_mut() = Some(app_state);
         });
 
         STATE.with(|cell| {
