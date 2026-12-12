@@ -183,25 +183,39 @@ fn build_nid(hwnd: HWND, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) 
     nid
 }
 
+unsafe fn try_notify_icon(msg: u32, nid: &mut NOTIFYICONDATAW) -> (i32, u32) {
+    let full_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    for sz in [full_size, 952u32, 936u32] {
+        nid.cbSize = sz;
+        let ok = Shell_NotifyIconW(msg, nid);
+        if ok != 0 {
+            return (ok, 0);
+        }
+    }
+    nid.cbSize = full_size;
+    (0, GetLastError())
+}
+
 unsafe fn ensure_tray_icon_added(state: &mut AppState, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) {
-    let nid = build_nid(state.hwnd, icon, tip, balloon);
+    let mut nid = build_nid(state.hwnd, icon, tip, balloon);
     if !state.icon_added {
-        Shell_NotifyIconW(NIM_DELETE, &nid);
-        let ok = Shell_NotifyIconW(NIM_ADD, &nid);
-        let err = GetLastError();
+        let _ = try_notify_icon(NIM_DELETE, &mut nid);
+        let (ok, err) = try_notify_icon(NIM_ADD, &mut nid);
         log_tray(&state.root, &format!("NIM_ADD ok={} last_err={} cbSize={} hwnd={:?} icon={:?}", ok, err, nid.cbSize, state.hwnd, icon));
         if ok != 0 {
             state.icon_added = true;
         }
-    } else if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
-        Shell_NotifyIconW(NIM_DELETE, &nid);
-        let ok = Shell_NotifyIconW(NIM_ADD, &nid);
-        let err = GetLastError();
-        log_tray(&state.root, &format!("NIM_READD ok={} last_err={}", ok, err));
-        if ok != 0 {
-            state.icon_added = true;
-        } else {
-            state.icon_added = false;
+    } else {
+        let (mod_ok, _) = try_notify_icon(NIM_MODIFY, &mut nid);
+        if mod_ok == 0 {
+            let _ = try_notify_icon(NIM_DELETE, &mut nid);
+            let (ok, err) = try_notify_icon(NIM_ADD, &mut nid);
+            log_tray(&state.root, &format!("NIM_READD ok={} last_err={} cbSize={}", ok, err, nid.cbSize));
+            if ok != 0 {
+                state.icon_added = true;
+            } else {
+                state.icon_added = false;
+            }
         }
     }
 }
@@ -212,9 +226,9 @@ fn notify_balloon(state: &AppState, title: &str, msg: &str) {
     } else {
         state.icon_stopped
     };
-    let nid = build_nid(state.hwnd, icon, "WinHelm Supervisor & Tray", Some((title, msg)));
+    let mut nid = build_nid(state.hwnd, icon, "WinHelm Supervisor & Tray", Some((title, msg)));
     unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        let _ = try_notify_icon(NIM_MODIFY, &mut nid);
     }
 }
 
