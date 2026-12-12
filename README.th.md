@@ -60,7 +60,7 @@
 - **วิธีที่แนะนำ (ผ่าน Tray):** ดับเบิลคลิก **`WinHelm Tray.lnk`** (หรือ `start-tray.cmd`) แล้วคลิกขวาที่ไอคอน WinHelm มุมขวาล่าง Taskbar → **Open Control Console**
 - **เปิดเฉพาะหน้า Console:** รัน `.\start-console.ps1` (เปิดหน้าต่าง Edge App 1280×900 ไร้แถบ URL พร้อม Single-Use Launch Ticket)
 - **เปิดเฉพาะ Gateway / Core:** รัน `.\start-gateway.ps1` / `.\start-core.ps1` หรือกดปุ่ม **`🚀 เริ่มระบบทั้งหมด`** ในหน้า Console
-- **ส่วนขยาย & Local MCP Bridges (ทางเลือกเสริม):** แปลง MCP แบบ `stdio` (เช่น [OpenCode Browse](https://opencode.ai/product/browse)) หรือแอปเดสก์ท็อปที่ใช้ได้เฉพาะ `127.0.0.1` (เช่น `lnwjud`) ให้เรียกใช้ข้ามเครื่องใน Tailnet ได้จากแท็บ **จัดการ Services** — ดูคู่มือได้ที่ [docs/LOCAL_BRIDGES.md](docs/LOCAL_BRIDGES.md)
+- **ส่วนขยาย & Local MCP Bridges (ทางเลือกเสริม):** แปลง MCP แบบ `stdio` (เช่น [OpenCode Browse](https://opencode.ai/product/browse), [`opencode-tools-mcp`](https://github.com/incognitums/opencode-tools-mcp), [`opencode-serve-mcp`](https://github.com/incognitums/opencode-serve-mcp)) หรือแอปเดสก์ท็อปที่ใช้ได้เฉพาะ `127.0.0.1` ให้เรียกใช้รวมใน `/mcp` เดียว (80 Tools) พร้อมระบบ Health Watchdog ตรวจชีพจรทุก 30 วินาที — ดูคู่มือได้ที่ [docs/LOCAL_BRIDGES.md](docs/LOCAL_BRIDGES.md), [docs/FEDERATED_CUSTOM_TOOLS.md](docs/FEDERATED_CUSTOM_TOOLS.md) และ [docs/TOOL_ROUTING_GUIDE.md](docs/TOOL_ROUTING_GUIDE.md)
 
 ---
 

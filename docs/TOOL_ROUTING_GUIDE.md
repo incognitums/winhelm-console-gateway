@@ -1,6 +1,6 @@
-# 🧭 WinHelm + `oc_*` + `ocs_*` Tool Routing Guide
+# 🧭 WinHelm + `oc_*` + `ocs_*` + `browse_*` Tool Routing Guide
 
-A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790`), **Mode 1 (`opencode-tools` / `oc_*`)**, and **Mode 2 (`opencode-serve` / `ocs_*`)** into a single MCP endpoint.
+A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790` — 56 tools), **Mode 1 (`opencode-tools` / `oc_*` — 7 tools)**, **Mode 2 (`opencode-serve` / `ocs_*` — 14 tools)**, and **Browser Bridge (`browse_*` — 3 tools)** into a single 80-tool MCP endpoint.
 
 ---
 
@@ -22,6 +22,10 @@ A unified decision matrix for AI agents connected to **`winhelm-console-gateway`
 | **Isolated Git branch & directory for parallel edits** | **`ocs_worktree_create`** | `git` via `command_run` | Creates an isolated Git worktree via `opencode serve` so experiments never touch the main working tree. |
 | **Structured Git status / diff** | **`git_status_structured`** / **`git_diff_structured`** | `command_run` (`git`) | Clean JSON records without CLI text parsing overhead. |
 | **Dynamic OpenCode Server REST API call** | **`ocs_openapi_sync`** + **`ocs_api_call`** | `http_request` | Discovers all 200+ routes from `/openapi.json` and auto-attaches `x-opencode-directory` and Basic Auth. |
+| **List OpenCode agents & configured worker models** | **`ocs_agent_list`** | `ocs_api_call` (`/api/agent`) | Inspects available agents (`build`, `general`, `explore`, `plan`) and active providers/models before delegating tasks. |
+| **Delegate coding/analysis subtask to a worker agent** | **`ocs_delegate`** | `ocs_api_call` (`/api/session`) | Creates/continues a sub-session, sends the task prompt (`wait: true` sync or `wait: false` async), and isolates heavy work. |
+| **Monitor, review diffs, or abort an async worker** | **`ocs_session_messages`**, **`ocs_session_diff`**, **`ocs_session_abort`** | `ocs_api_call` | Tracks live progress, inspects file diffs before merging, and interrupts stuck sessions immediately. |
+| **Automate Chrome tabs, fill forms, or scrape JS pages** | **`browse_execute`** (`browse_status`, `browse_tabs`) | `oc_webfetch` | Drives the user's real Chrome session via Playwright-style scripts (`snapshot()`, `ref()`, `fill()`, `click()`, `handoff()`). |
 
 ---
 
@@ -38,3 +42,10 @@ A unified decision matrix for AI agents connected to **`winhelm-console-gateway`
    * `oc_webfetch` blocks `127.0.0.1` / `localhost` URLs by design. To query local services (`:4096`, `:18788`, `:18789`), use `http_request`, `http_ping`, or `ocs_api_call`.
 4. **PTY Cleanup (`ocs_pty_remove`):**
    * Always close temporary PTY sessions with `ocs_pty_remove` when finished so background `pwsh.exe` processes do not accumulate.
+5. **Coordinator–Worker Parallel Delegation (`ocs_delegate`):**
+   * Pair `ocs_worktree_create` with `ocs_delegate(..., wait: false)` when running multiple worker agents in parallel so each sub-session edits an isolated Git branch.
+   * Poll progress with `ocs_session_messages`, review changes with `ocs_session_diff`, and stop runaway loops with `ocs_session_abort`.
+6. **Browser Automation & Human Handoff (`browse_execute`):**
+   * Always call `snapshot({ interactive: true })` and target elements via `ref("e12")` rather than brittle CSS selectors.
+   * If a page requires login, 2FA, CAPTCHA, or payment confirmation, call `handoff(message)` so the user completes it in Chrome before resuming.
+   * Close tabs created by the agent (`page.close()` or `browse_tabs(action="close")`) when done, but never close tabs lent by the user (`lent: true`).

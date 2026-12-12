@@ -11,15 +11,16 @@ AI Client (Gemini / Claude / Codex / Cursor)
         │
         ▼  Single MCP Endpoint: https://<host>.ts.net/mcp (18788)
 ┌────────────────────────────────────────────────────────┐
-│  winhelm-console-gateway (server.js)                   │
+│  winhelm-console-gateway (server.js — hot-reload)      │
 │  ├─ tools/list  ──► WinHelm Core (56) + Bridge Tools   │
 │  └─ tools/call  ──► Route by tool name to target port  │
 └──────────┬──────────────────────────────┬──────────────┘
            │                              │
            ▼                              ▼
-   WinHelm Core (18790)          Local Bridges (19989..19991)
-   (OS, Process, File, Git)      ├─ opencode-tools (oc_edit, oc_patch...)
-                                 └─ any custom stdio/http MCP server
+   WinHelm Core (18790)          Local Bridges (19989..19992)
+   (56 OS/Process/File/Git)      ├─ browse (:19989)         -> browse_* (3 tools)
+                                 ├─ opencode-tools (:19991) -> oc_* (7 tools)
+                                 └─ opencode-serve (:19992) -> ocs_* (14 tools)
 ```
 
 - **Zero overhead on WinHelm Core:** Custom tools run in isolated child/local processes managed by `local-bridges.mjs`.
