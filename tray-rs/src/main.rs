@@ -5,6 +5,7 @@ mod supervisor;
 
 use std::cell::RefCell;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::ptr;
 use std::time::Instant;
@@ -117,17 +118,23 @@ fn create_dot_icon(r: u8, g: u8, b: u8) -> HICON {
     }
 }
 
+fn log_tray(root: &PathBuf, msg: &str) {
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(root.join("tray.log")) {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
 fn load_tray_icons(root: &PathBuf) -> (HICON, HICON) {
     let embedded_ico = unsafe {
         let hinst = GetModuleHandleW(ptr::null());
-        LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTSIZE) as HICON
+        LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, 16, 16, 0) as HICON
     };
     let ico_path = root.join("tray").join("winhelm.ico");
     let custom_ico = if !embedded_ico.is_null() {
         embedded_ico
     } else if ico_path.exists() {
         let w = to_wide(&ico_path.to_string_lossy());
-        unsafe { LoadImageW(ptr::null_mut(), w.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_DEFAULTSIZE) as HICON }
+        unsafe { LoadImageW(ptr::null_mut(), w.as_ptr(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE) as HICON }
     } else {
         ptr::null_mut()
     };
@@ -143,7 +150,9 @@ fn load_tray_icons(root: &PathBuf) -> (HICON, HICON) {
         }
     };
 
-    let stopped = {
+    let stopped = if !custom_ico.is_null() {
+        custom_ico
+    } else {
         let dot = create_dot_icon(148, 163, 184);
         if !dot.is_null() {
             dot
@@ -152,6 +161,7 @@ fn load_tray_icons(root: &PathBuf) -> (HICON, HICON) {
         }
     };
 
+    log_tray(root, &format!("icons: embedded={:?} custom={:?} running={:?} stopped={:?}", embedded_ico, custom_ico, running, stopped));
     (stopped, running)
 }
 
@@ -177,12 +187,18 @@ unsafe fn ensure_tray_icon_added(state: &mut AppState, icon: HICON, tip: &str, b
     let nid = build_nid(state.hwnd, icon, tip, balloon);
     if !state.icon_added {
         Shell_NotifyIconW(NIM_DELETE, &nid);
-        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+        let ok = Shell_NotifyIconW(NIM_ADD, &nid);
+        let err = GetLastError();
+        log_tray(&state.root, &format!("NIM_ADD ok={} last_err={} cbSize={} hwnd={:?} icon={:?}", ok, err, nid.cbSize, state.hwnd, icon));
+        if ok != 0 {
             state.icon_added = true;
         }
     } else if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
         Shell_NotifyIconW(NIM_DELETE, &nid);
-        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+        let ok = Shell_NotifyIconW(NIM_ADD, &nid);
+        let err = GetLastError();
+        log_tray(&state.root, &format!("NIM_READD ok={} last_err={}", ok, err));
+        if ok != 0 {
             state.icon_added = true;
         } else {
             state.icon_added = false;
