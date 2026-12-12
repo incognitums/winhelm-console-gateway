@@ -16,9 +16,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NIM_SETVERSION, NIS_HIDDEN, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -27,8 +26,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_POPUP,
+    TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -161,12 +160,9 @@ fn build_nid(hwnd: HWND, icon: HICON, tip: &str, balloon: Option<(&str, &str)>) 
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE;
-    nid.dwState = 0;
-    nid.dwStateMask = NIS_HIDDEN;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY_ICON;
     nid.hIcon = icon;
-    nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     copy_wide_slice(&mut nid.szTip, tip);
     if let Some((title, msg)) = balloon {
         nid.uFlags |= NIF_INFO;
@@ -182,13 +178,11 @@ unsafe fn ensure_tray_icon_added(state: &mut AppState, icon: HICON, tip: &str, b
     if !state.icon_added {
         Shell_NotifyIconW(NIM_DELETE, &nid);
         if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
-            Shell_NotifyIconW(NIM_SETVERSION, &nid);
             state.icon_added = true;
         }
     } else if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
         Shell_NotifyIconW(NIM_DELETE, &nid);
         if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
-            Shell_NotifyIconW(NIM_SETVERSION, &nid);
             state.icon_added = true;
         } else {
             state.icon_added = false;
@@ -467,7 +461,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_TRAY_ICON => {
             let event = (lparam as u32) & 0xFFFF;
-            if event == WM_RBUTTONUP {
+            if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
                 STATE.with(|cell| {
                     if let Some(ref mut st) = *cell.borrow_mut() {
                         show_context_menu(hwnd, st);
