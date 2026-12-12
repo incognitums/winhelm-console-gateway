@@ -8,12 +8,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::ptr;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, Ellipse, GetDC, ReleaseDC, SelectObject, PS_SOLID,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -515,6 +516,16 @@ fn main() {
             snap.active_grants,
             snap.clients.len()
         );
+        return;
+    }
+
+    // Single-instance guard: if winhelm-tray.exe is already running, open the Control Console
+    // instead of silently spawning duplicate background instances.
+    let mutex_name = to_wide("Local\\WinHelmTraySupervisorMutex_v1");
+    let hmutex = unsafe { CreateMutexW(ptr::null(), 1, mutex_name.as_ptr()) };
+    if !hmutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let _ = supervisor::open_console(&root);
+        unsafe { CloseHandle(hmutex); }
         return;
     }
 
