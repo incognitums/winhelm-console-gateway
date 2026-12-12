@@ -114,8 +114,14 @@ fn create_dot_icon(r: u8, g: u8, b: u8) -> HICON {
 }
 
 fn load_tray_icons(root: &PathBuf) -> (HICON, HICON) {
+    let embedded_ico = unsafe {
+        let hinst = GetModuleHandleW(ptr::null());
+        LoadImageW(hinst, 1usize as *const u16, IMAGE_ICON, 32, 32, LR_DEFAULTSIZE) as HICON
+    };
     let ico_path = root.join("tray").join("winhelm.ico");
-    let custom_ico = if ico_path.exists() {
+    let custom_ico = if !embedded_ico.is_null() {
+        embedded_ico
+    } else if ico_path.exists() {
         let w = to_wide(&ico_path.to_string_lossy());
         unsafe { LoadImageW(ptr::null_mut(), w.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE | LR_DEFAULTSIZE) as HICON }
     } else {
