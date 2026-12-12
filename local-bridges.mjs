@@ -440,6 +440,43 @@ function createStdioMcpBridgeServer(bridge) {
   });
 }
 
+function startBridgeWatchdog(bridges) {
+  const intervalMs = 30_000;
+  const timer = setInterval(async () => {
+    for (const b of bridges) {
+      const port = Number(b.listenPort);
+      if (!port) continue;
+      const isStdio = b.type === "stdio" || Boolean(b.command);
+      const probePath = isStdio ? "/health" : "/";
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}${probePath}`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (res.status >= 500) {
+          console.warn(`[watchdog] bridge ${b.name} (:${port}) returned HTTP ${res.status}`);
+        }
+      } catch (err) {
+        console.warn(`[watchdog] bridge ${b.name} (:${port}) unreachable: ${err?.message ?? err}`);
+      }
+    }
+    const hasServeBridge = bridges.some((b) => String(b.name || "").includes("opencode-serve"));
+    if (hasServeBridge) {
+      const servePort = Number(process.env.OPENCODE_SERVE_PORT || 4096);
+      try {
+        const res = await fetch(`http://127.0.0.1:${servePort}/api/info`, {
+          signal: AbortSignal.timeout(2500),
+        });
+        if (!res.ok && res.status !== 401) {
+          console.warn(`[watchdog] opencode serve (:${servePort}) status ${res.status}`);
+        }
+      } catch {
+        // opencode serve is on-demand via OPENCODE_AUTO_START; log quietly if down after startup
+      }
+    }
+  }, intervalMs);
+  timer.unref();
+}
+
 const bridges = loadBridges();
 if (bridges.length === 0) {
   console.log("[local-bridges] No enabled localBridges configured in config.json. Exiting.");
@@ -453,3 +490,4 @@ for (const bridge of bridges) {
     createBridgeServer(bridge);
   }
 }
+startBridgeWatchdog(bridges);
