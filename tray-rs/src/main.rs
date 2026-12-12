@@ -27,8 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
     MF_UNCHECKED, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
+    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, TranslateMessage, WM_APP, WM_COMMAND,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
@@ -632,6 +632,11 @@ fn main() {
         if hwnd.is_null() {
             return;
         }
+
+        if msg_taskbar_created != 0 {
+            ChangeWindowMessageFilterEx(hwnd, msg_taskbar_created, MSGFLT_ALLOW, ptr::null_mut());
+        }
+        ChangeWindowMessageFilterEx(hwnd, WM_TRAY_ICON, MSGFLT_ALLOW, ptr::null_mut());
 
         let (icon_stopped, icon_running) = load_tray_icons(&root);
         let initial_snap = supervisor::collect_snapshot(&root);
