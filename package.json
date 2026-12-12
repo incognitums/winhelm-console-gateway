@@ -8,7 +8,8 @@
     "start": "node server.js",
     "console": "node admin/admin-server.mjs",
     "oauth": "node oauth-setup.mjs",
-    "tray": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File tray/winhelm-tray.ps1"
+    "tray": "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File start-tray.ps1",
+    "tray:build": "cargo build --release --manifest-path tray-rs/Cargo.toml && node -e \"require('fs').copyFileSync('tray-rs/target/release/winhelm-tray.exe', 'winhelm-tray.exe')\""
   },
   "author": "incognitums",
   "license": "MIT"

@@ -90,18 +90,35 @@ if (-not (Test-Path -LiteralPath $cfgPath)) {
     Write-Host "[OK] config.json already exists (preserved)" -ForegroundColor Green
 }
 
-# 6. Build portable shortcuts pointing to this directory
+# 6. Build native Rust Tray binary if cargo is available and binary is missing
+$rustTrayExe = Join-Path $root "winhelm-tray.exe"
+$rustManifest = Join-Path $root "tray-rs\Cargo.toml"
+if (-not (Test-Path -LiteralPath $rustTrayExe) -and (Test-Path -LiteralPath $rustManifest) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Host "[BUILD] Compiling native Rust WinHelm Tray (winhelm-tray.exe)..." -ForegroundColor Cyan
+    & cargo build --release --manifest-path $rustManifest
+    $builtExe = Join-Path $root "tray-rs\target\release\winhelm-tray.exe"
+    if (Test-Path -LiteralPath $builtExe) {
+        Copy-Item -LiteralPath $builtExe -Destination $rustTrayExe -Force
+    }
+}
+
+# 7. Build portable shortcuts pointing to this directory
 $vbsPath = Join-Path $root "tray\launch-tray.vbs"
 $icoPath = Join-Path $root "tray\winhelm.ico"
 $ws = New-Object -ComObject WScript.Shell
 foreach ($lnk in @((Join-Path $root "WinHelm Tray.lnk"), (Join-Path $root "tray\winhelm tray.lnk"))) {
     $s = $ws.CreateShortcut($lnk)
-    $s.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-    $s.Arguments = "`"$vbsPath`""
+    if (Test-Path -LiteralPath $rustTrayExe) {
+        $s.TargetPath = $rustTrayExe
+        $s.Arguments = ""
+    } else {
+        $s.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+        $s.Arguments = "`"$vbsPath`""
+    }
     $s.WorkingDirectory = $root
     $s.WindowStyle = 7
     if (Test-Path -LiteralPath $icoPath) { $s.IconLocation = "$icoPath,0" }
-    $s.Description = "Launch WinHelm System Tray silently"
+    $s.Description = "Launch WinHelm System Tray & Supervisor"
     $s.Save()
 }
 Write-Host "[OK] Shortcuts updated for current directory ($root)" -ForegroundColor Green

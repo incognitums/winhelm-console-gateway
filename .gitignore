@@ -3,6 +3,8 @@
 *.log.*
 *.dpapi
 *.lnk
+*.exe
+tray-rs/target/
 node_modules/
 config.json
 config-backups/
