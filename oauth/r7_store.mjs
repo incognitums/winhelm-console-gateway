@@ -565,7 +565,17 @@ async function writeStoreAtomic(storePath, store) {
     flag: "wx",
   });
   try {
-    await fs.rename(temp, storePath);
+    const maxAttempts = 10;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await fs.rename(temp, storePath);
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES");
+        if (!retryable || attempt >= maxAttempts) throw err;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(300, attempt * 25)));
+      }
+    }
   } catch (error) {
     await fs.rm(temp, { force: true }).catch(() => {});
     throw error;
