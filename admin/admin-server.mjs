@@ -45,6 +45,13 @@ const CONFIG_PATH = path.join(ROOT, "config.json");
 const INGRESS_CONFIG = CONFIG_PATH;
 const DEFAULTS_PATH = path.join(HERE, "..", "defaults", "tools.default.json");
 const WINHELM_CORE_DIR = path.resolve(ROOT, "..", "winhelm-mcp");
+const GATEWAY_VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")).version || "");
+  } catch {
+    return "";
+  }
+})();
 
 let cachedGlobalNodeModules = null;
 function getGlobalNodeModules() {
@@ -668,8 +675,24 @@ async function buildSetup() {
     { id: "public", ok: publicUp || Boolean(cfg.oauth?.authority), label: "public endpoint พร้อม", hint: publicUp ? "เปิด (443)" : "เชื่อมต่อผ่าน Funnel / Ingress" },
   ];
 
+  let coreVersion = null;
+  if (upstreamOk && cfg.upstreamUrl) {
+    try {
+      const healthUrl = new URL("/health", cfg.upstreamUrl).toString();
+      const hr = await fetch(healthUrl, { signal: AbortSignal.timeout(1500) });
+      if (hr.ok) {
+        const hd = await hr.json().catch(() => null);
+        if (hd && hd.version) coreVersion = String(hd.version);
+      }
+    } catch { }
+  }
+
   return {
     serverUrl: cfg.baseUrl || (cfg.oauth?.authority ? `${cfg.oauth.authority}/mcp` : ""),
+    versions: {
+      gateway: GATEWAY_VERSION || null,
+      core: coreVersion,
+    },
     clientId: client?.client_id ?? null,
     clientIds: admitted,
     clients,

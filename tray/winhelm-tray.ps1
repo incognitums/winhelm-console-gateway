@@ -241,6 +241,12 @@ function Stop-AllServices {
     "Stopping all services..."
 }
 
+function Restart-AllServices {
+    Stop-AllServices | Out-Null
+    $script:PendingAllRestart = Get-Date
+    "Restarting all services..."
+}
+
 function Start-Public {
     $script:LastFunnelCheck = [datetime]::MinValue
     $existing = Test-IngressProcess
@@ -609,6 +615,10 @@ $script:MiStopAll = New-Object System.Windows.Forms.ToolStripMenuItem '⏹️ St
 $script:MiStopAll.Add_Click({ Invoke-Action (Stop-AllServices) })
 [void]$script:Menu.Items.Add($script:MiStopAll)
 
+$script:MiRestartAll = New-Object System.Windows.Forms.ToolStripMenuItem '🔄 Restart All Services'
+$script:MiRestartAll.Add_Click({ Invoke-Action (Restart-AllServices) })
+[void]$script:Menu.Items.Add($script:MiRestartAll)
+
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $script:MiStartCore = New-Object System.Windows.Forms.ToolStripMenuItem '▶️ Start WinHelm Core (npm / 18790)'
@@ -751,6 +761,7 @@ $script:MiExit.Add_Click({
 
 $script:LastState = ''
 $script:PendingPublicStart = $null
+$script:PendingAllRestart = $null
 
 function Invoke-Action {
     param([string] $Message)
@@ -822,6 +833,7 @@ function Update-Ui {
     $script:MiStopAdmin.Enabled = [bool]$admin
     $script:MiStartAll.Enabled = (-not $core -or -not $gw)
     $script:MiStopAll.Enabled = ([bool]$core -or [bool]$gw)
+    $script:MiRestartAll.Enabled = ([bool]$core -or [bool]$gw)
     $script:MiPublicOn.Enabled = -not $ing
     $script:MiPublicOff.Enabled = [bool]$ing
     $script:MiPublicRestart.Enabled = [bool]$ing
@@ -841,6 +853,10 @@ function Update-Ui {
     }
 
     # deferred start so the UI never blocks waiting for the old process to release the port
+    if ($script:PendingAllRestart -and ((Get-Date) - $script:PendingAllRestart).TotalSeconds -ge 2) {
+        $script:PendingAllRestart = $null
+        Invoke-Action (Start-AllServices)
+    }
     if ($script:PendingPublicStart -and ((Get-Date) - $script:PendingPublicStart).TotalSeconds -ge 3) {
         $script:PendingPublicStart = $null
         Invoke-Action (Start-Public)

@@ -499,7 +499,7 @@
       <img src="/logo.png" alt="WinHelm" style="width:36px;height:36px;border-radius:10px;object-fit:cover;box-shadow:0 4px 12px rgba(37,99,235,0.28);flex-shrink:0" onerror="this.style.display='none'">
       <div>
         <div class="brand-title">WinHelm Console</div>
-        <div class="brand-sub">Gateway &amp; Policy v2</div>
+        <div class="brand-sub" id="brand-sub">Gateway &amp; Policy v2</div>
       </div>
     </div>
 
@@ -1234,8 +1234,13 @@ async function loadSetup() {
       el(dotId).className = 'dot-live ' + (ok ? 'dot-ok' : 'dot-bad');
       el(txtId).textContent = ok ? okTxt : badTxt;
     };
-    setDot('dot-core', 'st-core', mapCheck.upstream?.ok, 'Online', 'Offline');
-    setDot('dot-gw', 'st-gw', mapCheck.gateway?.ok, '18788', 'Offline');
+    if (s.versions?.gateway) {
+      el('brand-sub').textContent = `Gateway v${s.versions.gateway} · Policy v2`;
+    }
+    const coreTxt = s.versions?.core ? `v${s.versions.core}` : 'Online';
+    const gwTxt = s.versions?.gateway ? `18788 · v${s.versions.gateway}` : '18788';
+    setDot('dot-core', 'st-core', mapCheck.upstream?.ok, coreTxt, 'Offline');
+    setDot('dot-gw', 'st-gw', mapCheck.gateway?.ok, gwTxt, 'Offline');
     setDot('dot-pub', 'st-pub', mapCheck.public?.ok, 'Ready', 'Down');
 
     const CHECK_EN = {
