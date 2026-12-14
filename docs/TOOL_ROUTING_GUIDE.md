@@ -1,6 +1,6 @@
 # 🧭 WinHelm + `oc_*` + `ocs_*` + `browse_*` Tool Routing Guide
 
-A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790` — 56 tools), **Mode 1 (`opencode-tools` / `oc_*` — 7 tools)**, **Mode 2 (`opencode-serve` / `ocs_*` — 20 tools)**, and **Browser Bridge (`browse_*` — 3 tools)** into a single 86-tool MCP endpoint.
+A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790` — 58 tools), **Mode 1 (`opencode-tools` / `oc_*` — 7 tools)**, **Mode 2 (`opencode-serve` / `ocs_*` — 20 tools)**, and **Browser Bridge (`browse_*` — 3 tools)** into a single 88-tool MCP endpoint.
 
 ---
 

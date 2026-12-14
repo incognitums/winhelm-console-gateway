@@ -208,6 +208,7 @@ const CANONICAL_TOOLS = [
   { name: "file_copy", category: "Filesystem", risk: "R1", desc: "คัดลอกไฟล์", descEn: "Copy a file", isDangerous: false },
   { name: "archive_zip", category: "Filesystem", risk: "R1", desc: "บีบอัดไฟล์เป็น .zip", descEn: "Compress files into a .zip archive", isDangerous: false },
   { name: "archive_unzip", category: "Filesystem", risk: "R1", desc: "แตกไฟล์ .zip", descEn: "Extract a .zip archive", isDangerous: false },
+  { name: "archive_list", category: "Filesystem", risk: "R0", desc: "ดูรายการไฟล์ภายใน .zip/.apk/.jar แบบ Read-only", descEn: "List entries inside a .zip/.apk/.jar archive", isDangerous: false },
   { name: "file_tail", category: "Filesystem", risk: "R0", desc: "อ่านบรรทัดท้ายสุดของไฟล์", descEn: "Read trailing lines of a file", isDangerous: false },
   { name: "file_hash", category: "Filesystem", risk: "R0", desc: "คำนวณ Checksum/Hash ของไฟล์", descEn: "Compute file checksum/hash", isDangerous: false },
   { name: "file_search_ripgrep", category: "Filesystem", risk: "R0", desc: "ค้นหาข้อความในโค้ดด้วย ripgrep ความเร็วสูง", descEn: "Fast code search using ripgrep", isDangerous: false },
@@ -260,6 +261,7 @@ const CANONICAL_TOOLS = [
   { name: "process_resource_monitor", category: "System", risk: "R0", desc: "มอนิเตอร์ CPU/RAM ของ Process ต่อเนื่อง", descEn: "Monitor process CPU/RAM usage", isDangerous: false },
   { name: "git_status_structured", category: "Git", risk: "R0", desc: "อ่านสถานะ Git Repository แบบ JSON โครงสร้างชัดเจน", descEn: "Get structured JSON Git repository status", isDangerous: false },
   { name: "git_diff_structured", category: "Git", risk: "R0", desc: "ดู Git Diff แบบ Structured JSON", descEn: "Get structured JSON Git diff", isDangerous: false },
+  { name: "git_log_structured", category: "Git", risk: "R0", desc: "ดูประวัติ Git Commit ล่าสุดแบบ Structured JSON", descEn: "Get structured JSON Git commit log", isDangerous: false },
 ];
 
 async function loadWinHelmConfig() {

@@ -21,7 +21,7 @@
    - แก้ไขโควตา, รีเซ็ตการใช้งาน, ปลดการจองค้าง (`Release Stale`), ยกเลิก (`Revoke`), หรือลบถาวร
 
 3. **🛠️ นโยบาย Tools — Schema v2 (`#tools`):**
-   - ควบคุมสิทธิ์ **56 Canonical Tools** ของ WinHelm แบบเจาะจงราย Tool (`🟢 Auto` / `🟡 Ask` / `🔴 Off`)
+   - ควบคุมสิทธิ์ **58 Canonical Tools** ของ WinHelm แบบเจาะจงราย Tool (`🟢 Auto` / `🟡 Ask` / `🔴 Off`)
    - ปุ่ม Quick Presets: `Power (Auto ทั้งหมด)`, `Balanced (Ask คำสั่งอันตราย)`, `Safe (Read-only)`
    - ตั้งค่า **Terminal Mode**, **Approval Mode** (`smart` / `manual` / `trusted`), และจัดการ **Approved Folders** ได้จากหน้าเดียว
 

@@ -21,7 +21,7 @@ Built with **100% Node.js Standard Library** (zero external npm dependencies), c
    - Edit quotas, reset usage, release stale reservations (`Release Stale`), revoke, or permanently delete.
 
 3. **🛠️ Tools Policy — Schema v2 (`#tools`):**
-   - Per-tool access control across **56 Canonical WinHelm Tools** (`🟢 Auto` / `🟡 Ask` / `🔴 Off`).
+   - Per-tool access control across **58 Canonical WinHelm Tools** (`🟢 Auto` / `🟡 Ask` / `🔴 Off`).
    - Quick Presets: `Power (All Auto)`, `Balanced (Ask Risky)`, `Safe (Read-only)`.
    - Configure **Terminal Mode**, **Approval Mode** (`smart` / `manual` / `trusted`), and **Approved Folders** in one place.
 
