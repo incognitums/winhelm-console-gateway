@@ -242,8 +242,11 @@ function Stop-AllServices {
 }
 
 function Restart-AllServices {
+    $wasPublicOn = $null -ne (Test-IngressProcess)
+    if ($wasPublicOn) { Stop-Public | Out-Null }
     Stop-AllServices | Out-Null
     $script:PendingAllRestart = Get-Date
+    if ($wasPublicOn) { $script:PendingPublicStart = Get-Date }
     "Restarting all services..."
 }
 
