@@ -1,6 +1,6 @@
-# 🧭 WinHelm + `oc_*` + `ocs_*` + `browse_*` Tool Routing Guide
+# 🧭 WinHelm + `oc_*` + `ocs_*` + `browse_*` + `fastsh_*` Tool Routing Guide
 
-A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790` — 58 tools), **Mode 1 (`opencode-tools` / `oc_*` — 7 tools)**, **Mode 2 (`opencode-serve` / `ocs_*` — 20 tools)**, and **Browser Bridge (`browse_*` — 3 tools)** into a single 88-tool MCP endpoint.
+A unified decision matrix for AI agents connected to **`winhelm-console-gateway`** (`127.0.0.1:18788`), which merges **WinHelm Core** (`18790` — 58 tools), **Mode 1 (`opencode-tools` / `oc_*` — 7 tools)**, **Mode 2 (`opencode-serve` / `ocs_*` — 20 tools)**, **Browser Bridge (`browse_*` — 3 tools)**, and **fastsh (`fastsh_*` — 3 tools)** into a single 91-tool MCP endpoint.
 
 ---
 
@@ -17,6 +17,7 @@ A unified decision matrix for AI agents connected to **`winhelm-console-gateway`
 | **Fetch public web page as Markdown** | **`oc_webfetch`** | `oc_webfetch` (browser) | Converts HTML to clean Markdown via streaming parser. *(Note: blocks `127.0.0.1`/loopback URLs; use `http_request` for local endpoints).* |
 | **Write critical config/binary with SHA-256 precondition** | **`file_write_atomic`** | `file_create_exclusive` | Supports `expected_current_sha256` optimistic locking, `expected_absent`, and base64 binary writes. |
 | **Run direct executable without shell** | **`command_run`** | `terminal_run` | Direct argv execution without shell escaping bugs; supports async durable `run_id`. |
+| **Fast batched shell, built-in `rg`/`fd`/`slice`/`jq` (<30s)** | **`fastsh_run_batch`** / **`fastsh_run`** (`fastsh_session`) | `terminal_run`, `command_run` | 0ms built-in spawn (avoids ~2–3s PowerShell startup per call); batches multiple independent checks into 1 round-trip. |
 | **Run PowerShell pipeline / cmdlet** | **`terminal_run`** | `terminal_task_start` | Full PowerShell semantics on the Windows host. |
 | **Persistent shell / REPL / dev server across turns** | **`ocs_pty_create`** (`ocs_pty_read`, `ocs_pty_write`) | `terminal_task_start` | Survives across chat turns; read buffered output with `ocs_pty_read`, send stdin/Ctrl+C via `ocs_pty_write`, manage via `ocs_pty_list` and `ocs_pty_remove`. |
 | **Isolated Git branch & directory for parallel edits** | **`ocs_worktree_create`** (`ocs_worktree_remove`) | `git` via `command_run` | Creates an isolated Git worktree via `opencode serve` so experiments never touch the main working tree; clean up with `ocs_worktree_remove`. |
