@@ -471,13 +471,16 @@ async function loadConfig() {
 
 async function saveConfigAllowing(allowTools, denyTools, extra = null) {
   const cfg = await loadConfig();
-  const before = JSON.stringify({ a: cfg.allowTools, d: cfg.denyTools, m: cfg.approvalUiMode });
+  const before = JSON.stringify({ a: cfg.allowTools, d: cfg.denyTools, m: cfg.approvalUiMode, c: Boolean(cfg.compactMode) });
   cfg.allowTools = allowTools;
   cfg.denyTools = denyTools;
   if (extra && (extra.approvalUiMode === "tray_dialog" || extra.approvalUiMode === "console_only")) {
     cfg.approvalUiMode = extra.approvalUiMode;
   }
-  const after = JSON.stringify({ a: cfg.allowTools, d: cfg.denyTools, m: cfg.approvalUiMode });
+  if (extra && typeof extra.compactMode === "boolean") {
+    cfg.compactMode = extra.compactMode;
+  }
+  const after = JSON.stringify({ a: cfg.allowTools, d: cfg.denyTools, m: cfg.approvalUiMode, c: Boolean(cfg.compactMode) });
 
   const backupDir = path.join(ROOT, "config-backups");
   await mkdir(backupDir, { recursive: true });
@@ -1888,6 +1891,7 @@ async function fetchCustomBridgeTools(gwCfg) {
       folders,
       approvalMode: coreConfig?.approval?.mode || "smart",
       approvalUiMode: gwCfg?.approvalUiMode === "console_only" ? "console_only" : "tray_dialog",
+      compactMode: Boolean(gwCfg?.compactMode),
       tools: mergedTools,
       totalTools: mergedTools.length,
       canonicalCount: CANONICAL_TOOLS.length,
@@ -1983,7 +1987,8 @@ async function fetchCustomBridgeTools(gwCfg) {
       }
     }
     const approvalUiMode = body?.approvalUiMode === "console_only" ? "console_only" : "tray_dialog";
-    const savedGw = await saveConfigAllowing(allowTools, denyTools, { approvalUiMode });
+    const compactMode = typeof body?.compactMode === "boolean" ? body.compactMode : Boolean(existingGwCfg?.compactMode);
+    const savedGw = await saveConfigAllowing(allowTools, denyTools, { approvalUiMode, compactMode });
 
     let coreRestartResult = null;
     let gwRestartResult = null;

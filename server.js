@@ -207,8 +207,143 @@ function isToolsListRequest(buf) {
 
 const bridgeSessions = new Map(); // bridgeName -> { sessionId: string | null }
 let bridgeToolRegistry = new Map(); // exposedToolName -> { bridge, tool, originalName }
+let upstreamToolCatalog = []; // cached Core tool definitions (populated on tools/list)
 let bridgeLastRefreshAt = 0;
 let bridgeRefreshInFlight = null;
+
+// ------------------------------------------------------------- Compact Mode (Lazy Tool Discovery, inspired by openai/mcpfs)
+
+const COMPACT_META_TOOLS = [
+  {
+    name: "tool_search",
+    description:
+      "Search all available WinHelm Core and bridged MCP tools (oc_*, ocs_*, browse_*, fastsh_*) by keyword or source without loading all schemas. Call tool_describe for full inputSchema, then tool_call to execute.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Case-insensitive keyword(s) matching tool name or description (omit to list all)." },
+        source: { type: "string", description: "Optional filter: 'core' or a bridge name (e.g. 'opencode-tools', 'opencode-serve', 'fastsh', 'browse')." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max results to return (default: 25)." },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "tool_describe",
+    description:
+      "Return the full description, annotations, and JSON inputSchema for one or more tools by exact name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Single tool name to inspect." },
+        names: { type: "array", items: { type: "string" }, description: "Multiple tool names to inspect in one call." },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "tool_call",
+    description:
+      "Execute any allowed WinHelm Core or bridged MCP tool by exact name with its arguments object. Enforces the same gateway allowlist/denylist and routing as full /mcp mode.",
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string", description: "Exact tool name (e.g. 'oc_read', 'fastsh_run_batch', 'git_status_structured')." },
+        arguments: { type: "object", description: "Tool arguments matching the tool's inputSchema." },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+];
+
+function getCombinedAllowedCatalog(cfg) {
+  const entries = [];
+  const seen = new Set();
+  for (const tool of upstreamToolCatalog) {
+    if (!tool || !tool.name || seen.has(tool.name)) continue;
+    if (!toolAllowed(tool.name, cfg)) continue;
+    seen.add(tool.name);
+    entries.push({ source: "core", tool });
+  }
+  for (const [exposedName, entry] of bridgeToolRegistry.entries()) {
+    if (!exposedName || seen.has(exposedName)) continue;
+    if (!toolAllowed(exposedName, cfg)) continue;
+    seen.add(exposedName);
+    entries.push({ source: entry.bridge.name, tool: entry.tool });
+  }
+  return entries;
+}
+
+function handleCompactMetaTool(parsedBody, cfg) {
+  const metaName = parsedBody?.params?.name;
+  const args = parsedBody?.params?.arguments && typeof parsedBody.params.arguments === "object"
+    ? parsedBody.params.arguments
+    : {};
+  const id = parsedBody?.id ?? null;
+
+  if (metaName === "tool_search") {
+    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+    const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+    const sourceFilter = typeof args.source === "string" ? args.source.trim().toLowerCase() : "";
+    const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit : 25, 1), 100);
+    const catalog = getCombinedAllowedCatalog(cfg);
+    const matches = catalog.filter(({ source, tool }) => {
+      if (sourceFilter && source.toLowerCase() !== sourceFilter) return false;
+      if (terms.length === 0) return true;
+      const hay = `${tool.name} ${tool.description ?? ""} ${source}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+    const payload = {
+      totalAvailable: catalog.length,
+      matched: matches.length,
+      returned: Math.min(matches.length, limit),
+      tools: matches.slice(0, limit).map(({ source, tool }) => ({
+        name: tool.name,
+        source,
+        readOnly: Boolean(tool.annotations?.readOnlyHint),
+        description: String(tool.description ?? "").slice(0, 140),
+      })),
+    };
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] },
+    };
+  }
+
+  if (metaName === "tool_describe") {
+    const requested = [];
+    if (typeof args.name === "string" && args.name.trim()) requested.push(args.name.trim());
+    if (Array.isArray(args.names)) {
+      for (const n of args.names) {
+        if (typeof n === "string" && n.trim() && !requested.includes(n.trim())) requested.push(n.trim());
+      }
+    }
+    if (requested.length === 0) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { isError: true, content: [{ type: "text", text: "Provide 'name' or non-empty 'names' array." }] },
+      };
+    }
+    const byName = new Map(getCombinedAllowedCatalog(cfg).map((e) => [e.tool.name, e]));
+    const found = [];
+    const notFound = [];
+    for (const n of requested) {
+      const hit = byName.get(n);
+      if (hit) found.push({ source: hit.source, ...hit.tool });
+      else notFound.push(n);
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { content: [{ type: "text", text: JSON.stringify({ tools: found, notFound }, null, 2) }] },
+    };
+  }
+
+  return null;
+}
 
 function parseRpcResponseText(raw, contentType = "") {
   if (String(contentType).includes("text/event-stream")) {
@@ -388,10 +523,11 @@ async function refreshBridgeTools(cfg, force = false) {
 
 // Filter one JSON-RPC object in place and merge exposed bridge tools. Returns
 // { removed, added } when the object carried a tools array, or null otherwise.
-function filterToolObject(obj, cfg) {
+function filterToolObject(obj, cfg, compact = false) {
   if (!obj || typeof obj !== "object") return null;
   const result = obj.result;
   if (!result || !Array.isArray(result.tools)) return null;
+  upstreamToolCatalog = result.tools.filter((tool) => tool && tool.name);
   const before = result.tools.length;
   result.tools = result.tools.filter((tool) => toolAllowed(tool && tool.name, cfg));
   const removed = before - result.tools.length;
@@ -404,18 +540,21 @@ function filterToolObject(obj, cfg) {
     result.tools.push(entry.tool);
     added += 1;
   }
+  if (compact) {
+    result.tools = COMPACT_META_TOOLS;
+  }
   return { removed, added };
 }
 
 // A JSON-RPC batch is an array of messages. Filtering only single objects would leave a
 // batched tools/list unfiltered, which leaks every denied tool name to the client.
-function filterToolPayload(value, cfg) {
+function filterToolPayload(value, cfg, compact = false) {
   if (Array.isArray(value)) {
     let removed = 0;
     let added = 0;
     let matched = false;
     for (const msg of value) {
-      const delta = filterToolObject(msg, cfg);
+      const delta = filterToolObject(msg, cfg, compact);
       if (delta) {
         matched = true;
         removed += delta.removed;
@@ -424,13 +563,13 @@ function filterToolPayload(value, cfg) {
     }
     return matched ? { removed, added } : null;
   }
-  return filterToolObject(value, cfg);
+  return filterToolObject(value, cfg, compact);
 }
 
 // tools/list arrives as an SSE frame (`event: message` + `data: {...}`), not as a
 // plain JSON body. Only the data payload is rewritten; every other line is preserved
 // so the frame stays valid SSE for the client.
-function filterSseTools(text, cfg) {
+function filterSseTools(text, cfg, compact = false) {
   const sep = text.includes("\r\n\r\n") ? "\r\n\r\n" : "\n\n";
   const nl = sep === "\r\n\r\n" ? "\r\n" : "\n";
   let removed = 0;
@@ -454,7 +593,7 @@ function filterSseTools(text, cfg) {
     } catch {
       return frame;
     }
-    const delta = filterToolPayload(obj, cfg);
+    const delta = filterToolPayload(obj, cfg, compact);
     if (!delta) return frame;
     removed += delta.removed;
     added += delta.added;
@@ -465,7 +604,7 @@ function filterSseTools(text, cfg) {
 }
 
 
-function forward(req, res, cfg, upstreamPath, body, filterTools = false) {
+function forward(req, res, cfg, upstreamPath, body, filterTools = false, compact = false) {
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
     // Drop our own credential, hop-by-hop headers, forwarding headers, cookies, and negotiation we do not need.
@@ -525,14 +664,14 @@ function forward(req, res, cfg, upstreamPath, body, filterTools = false) {
         let removed = 0;
         let added = 0;
         if (contentType.includes("text/event-stream")) {
-          const filtered = filterSseTools(raw, cfg);
+          const filtered = filterSseTools(raw, cfg, compact);
           out = filtered.text;
           removed = filtered.removed;
           added = filtered.added;
         } else {
           try {
             const obj = JSON.parse(raw);
-            const delta = filterToolPayload(obj, cfg);
+            const delta = filterToolPayload(obj, cfg, compact);
             if (delta) {
               out = JSON.stringify(obj);
               removed = delta.removed;
@@ -542,8 +681,8 @@ function forward(req, res, cfg, upstreamPath, body, filterTools = false) {
             // Not JSON after all: forward unchanged rather than corrupting the payload.
           }
         }
-        if (removed > 0 || added > 0) {
-          console.log(`${new Date().toISOString()} tools/list rewritten: -${removed} +${added} tools (allow=${cfg.allowTools.length} deny=${cfg.denyTools.length})`);
+        if (removed > 0 || added > 0 || compact) {
+          console.log(`${new Date().toISOString()} tools/list rewritten${compact ? " [compact=3]" : ""}: -${removed} +${added} tools (allow=${cfg.allowTools.length} deny=${cfg.denyTools.length})`);
         }
         const payload = Buffer.from(out, "utf8");
         const outHeaders = passThrough(upRes);
@@ -745,6 +884,51 @@ async function main() {
     }
 
     const liveCfg = getFreshConfig();
+    const isCompactMode = url.searchParams.get("mode") === "compact"
+      || url.pathname === "/mcp-compact"
+      || url.pathname === "/compact"
+      || liveCfg.compactMode === true;
+
+    // In compact mode, handle meta-tools (tool_search / tool_describe) directly
+    // and unwrap tool_call so it flows through normal allowlist/bridge/upstream routing.
+    if (isCompactMode && parsedBody && !Array.isArray(parsedBody) && parsedBody.method === "tools/call") {
+      const metaName = parsedBody.params && typeof parsedBody.params.name === "string" ? parsedBody.params.name : "";
+      if (metaName === "tool_search" || metaName === "tool_describe") {
+        await refreshBridgeTools(liveCfg, false);
+        const reply = handleCompactMetaTool(parsedBody, liveCfg);
+        const sessionHeader = req.headers["mcp-session-id"];
+        const outHeaders = { "content-type": "application/json" };
+        if (typeof sessionHeader === "string" && sessionHeader.trim()) {
+          outHeaders["mcp-session-id"] = sessionHeader.trim();
+        }
+        console.log(`${new Date().toISOString()} ${safeLog(ip)} ${safeLog(req.method)} ${safeLog(url.pathname)} 200 [compact] meta=${safeLog(metaName)}`);
+        res.writeHead(200, outHeaders);
+        res.end(JSON.stringify(reply));
+        return;
+      }
+      if (metaName === "tool_call") {
+        const innerArgs = parsedBody.params?.arguments && typeof parsedBody.params.arguments === "object"
+          ? parsedBody.params.arguments
+          : {};
+        const targetName = typeof innerArgs.name === "string" ? innerArgs.name.trim() : "";
+        const targetArgs = innerArgs.arguments && typeof innerArgs.arguments === "object" ? innerArgs.arguments : {};
+        if (!targetName || targetName === "tool_call" || targetName === "tool_search" || targetName === "tool_describe") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsedBody.id ?? null,
+            error: { code: -32602, message: "INVALID_TOOL_CALL_TARGET", data: { tool: targetName || "<missing>" } },
+          }));
+          return;
+        }
+        parsedBody = {
+          ...parsedBody,
+          params: { name: targetName, arguments: targetArgs },
+        };
+        body = Buffer.from(JSON.stringify(parsedBody), "utf8");
+      }
+    }
+
     const blocked = findDisallowedCall(body, liveCfg);
     if (blocked) {
       console.log(`${new Date().toISOString()} ${safeLog(ip)} ${safeLog(req.method)} ${safeLog(url.pathname)} 200 tool=${safeLog(blocked.name)} DENIED`);
@@ -804,14 +988,14 @@ async function main() {
     // Always forward to the configured upstream endpoint, whatever mount path the public
     // origin uses (/lnwjud, /lnwjud/mcp, or /). This removes a whole class of routing bugs.
     const forwarded = new URLSearchParams(url.searchParams);
-    for (const key of ["token", "access_token", "auth"]) forwarded.delete(key);
+    for (const key of ["token", "access_token", "auth", "mode"]) forwarded.delete(key);
     const query = forwarded.toString();
     const upstreamPath = new URL(liveCfg.upstreamUrl).pathname + (query ? `?${query}` : "");
 
     res.on("close", () => {
       console.log(`${new Date().toISOString()} ${ip} ${req.method} ${url.pathname} ${res.statusCode}`);
     });
-    forward(req, res, liveCfg, upstreamPath, body, toolsListReq);
+    forward(req, res, liveCfg, upstreamPath, body, toolsListReq, isCompactMode);
     } catch (err) {
       console.log(`${new Date().toISOString()} request failed: ${err?.message ?? err}`);
       if (!res.headersSent) {

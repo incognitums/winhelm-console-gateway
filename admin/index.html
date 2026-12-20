@@ -693,6 +693,12 @@
                 <option value="console_only">Console Only</option>
               </select>
             </span>
+            <span class="preset-pill">🗜️ Tools Mode:
+              <select id="compact-mode-select" aria-label="Gateway Tools Mode">
+                <option value="full">Full (All tools)</option>
+                <option value="compact">Compact (3 meta-tools)</option>
+              </select>
+            </span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button id="preset-power" class="btn-xs success" data-i18n="tools.power">🚀 Power (Auto ทั้งหมด)</button>
@@ -1586,6 +1592,7 @@ async function loadSchemaV2() {
     el('terminal-mode-select').value = res.terminalMode || 'full';
     el('approval-mode-select').value = res.approvalMode || 'smart';
     el('approval-ui-mode-select').value = res.approvalUiMode || 'tray_dialog';
+    el('compact-mode-select').value = res.compactMode ? 'compact' : 'full';
     renderFolders();
     renderSchemaCards();
     renderSchemaList();
@@ -1757,6 +1764,7 @@ el('terminal-mode-select').onchange = () => {
 };
 el('approval-mode-select').onchange = () => { el('current-preset-text').textContent = 'CUSTOM'; schemaDirty = true; renderSchemaCards(); renderSchemaList(); };
 el('approval-ui-mode-select').onchange = () => { schemaDirty = true; renderSchemaCards(); };
+el('compact-mode-select').onchange = () => { schemaDirty = true; renderSchemaCards(); };
 
 el('save').onclick = async () => {
   const policyObj = Object.fromEntries(schemaPolicy.entries());
@@ -1769,6 +1777,7 @@ el('save').onclick = async () => {
         terminalMode: el('terminal-mode-select').value,
         approvalMode: el('approval-mode-select').value,
         approvalUiMode: el('approval-ui-mode-select').value,
+        compactMode: el('compact-mode-select').value === 'compact',
         folders: schemaFolders,
         profilePreset: (['power', 'balanced', 'safe'].includes(el('current-preset-text').textContent.toLowerCase())
           ? el('current-preset-text').textContent.toLowerCase()
