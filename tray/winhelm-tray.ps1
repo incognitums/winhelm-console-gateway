@@ -246,7 +246,7 @@ function Restart-AllServices {
     if ($wasPublicOn) { Stop-Public | Out-Null }
     Stop-AllServices | Out-Null
     $script:PendingAllRestart = Get-Date
-    if ($wasPublicOn) { $script:PendingPublicStart = Get-Date }
+    $script:ReArmPublicAfterAll = $wasPublicOn
     "Restarting all services..."
 }
 
@@ -859,8 +859,12 @@ function Update-Ui {
     if ($script:PendingAllRestart -and ((Get-Date) - $script:PendingAllRestart).TotalSeconds -ge 2) {
         $script:PendingAllRestart = $null
         Invoke-Action (Start-AllServices)
+        if ($script:ReArmPublicAfterAll) {
+            $script:ReArmPublicAfterAll = $false
+            $script:PendingPublicStart = Get-Date
+        }
     }
-    if ($script:PendingPublicStart -and ((Get-Date) - $script:PendingPublicStart).TotalSeconds -ge 3) {
+    if ($script:PendingPublicStart -and ((Get-Date) - $script:PendingPublicStart).TotalSeconds -ge 5) {
         $script:PendingPublicStart = $null
         Invoke-Action (Start-Public)
     }

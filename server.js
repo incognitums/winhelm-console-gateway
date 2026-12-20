@@ -213,16 +213,86 @@ let bridgeRefreshInFlight = null;
 
 // ------------------------------------------------------------- Compact Mode (Lazy Tool Discovery, inspired by openai/mcpfs)
 
+const TOOL_CATEGORIES = Object.freeze({
+  // core: file (18)
+  file_read: "file", file_write: "file", file_write_atomic: "file", file_create_exclusive: "file",
+  file_edit: "file", file_list: "file", file_search: "file", file_search_ripgrep: "file",
+  file_preview: "file", file_tail: "file", file_hash: "file", file_inspect_batch: "file",
+  file_compare: "file", file_copy: "file", file_move: "file", file_delete_safe: "file",
+  file_provenance_lookup: "file", directory_manifest: "file",
+  // core: system (12)
+  system_info: "system", system_open: "system", memory_info: "system", gpu_info: "system",
+  process_list: "system", process_kill: "system", process_resource_monitor: "system", port_check: "system",
+  service_list: "system", service_status: "system", service_control: "system", eventlog_query: "system",
+  // core: terminal (8)
+  terminal_run: "terminal", terminal_task_start: "terminal", terminal_task_list: "terminal",
+  terminal_task_logs: "terminal", terminal_task_send: "terminal", terminal_task_kill: "terminal",
+  command_run: "terminal", command_wait: "terminal",
+  // core: data (6)
+  archive_zip: "data", archive_unzip: "data", archive_list: "data",
+  pdf_generate: "data", json_parse_strict: "data", json_canonical_hash: "data",
+  // core: desktop (4)
+  clipboard_get: "desktop", clipboard_set: "desktop", screen_capture: "desktop", notification_send: "desktop",
+  // core: winhelm (4)
+  winhelm_status: "winhelm", winhelm_job_status: "winhelm", session_current: "winhelm", session_audit_search: "winhelm",
+  // core: git (3)
+  git_status_structured: "git", git_diff_structured: "git", git_log_structured: "git",
+  // core: network (3)
+  http_ping: "network", http_request: "network", network_info: "network",
+  // opencode-serve (20)
+  ocs_delegate: "ocs-session", ocs_session_wait: "ocs-session", ocs_session_list: "ocs-session",
+  ocs_session_diff: "ocs-session", ocs_session_messages: "ocs-session", ocs_session_reply: "ocs-session",
+  ocs_session_abort: "ocs-session", ocs_agent_list: "ocs-session",
+  ocs_pty_list: "ocs-pty", ocs_pty_create: "ocs-pty", ocs_pty_read: "ocs-pty",
+  ocs_pty_write: "ocs-pty", ocs_pty_remove: "ocs-pty",
+  ocs_worktree_list: "ocs-worktree", ocs_worktree_create: "ocs-worktree", ocs_worktree_remove: "ocs-worktree",
+  ocs_status: "ocs-server", ocs_openapi_sync: "ocs-server", ocs_api_call: "ocs-server", ocs_fs_find: "ocs-server",
+});
+
+const TOOL_TAGS = Object.freeze({
+  archive_list: "zip apk jar aab list entries",
+  archive_zip: "zip compress archive",
+  archive_unzip: "zip extract decompress archive",
+  file_hash: "hash sha256 md5 checksum",
+  file_inspect_batch: "hash sha256 metadata batch stat",
+  json_canonical_hash: "hash sha256 json canonical",
+  port_check: "network listen tcp port",
+  directory_manifest: "hash manifest tree snapshot",
+  oc_read: "fast read file lines",
+  oc_edit: "fast edit fuzzy patch",
+  oc_grep: "fast regex search ripgrep",
+  fastsh_run_batch: "fast batch parallel rg fd jq",
+});
+
+function resolveToolCategory(name, source) {
+  if (TOOL_CATEGORIES[name]) return TOOL_CATEGORIES[name];
+  if (source === "opencode-tools" || name.startsWith("oc_")) return "opencode-tools";
+  if (source === "fastsh" || name.startsWith("fastsh_")) return "fastsh";
+  if (source === "browse" || name.startsWith("browse_")) return "browse";
+  if (name.startsWith("ocs_pty_")) return "ocs-pty";
+  if (name.startsWith("ocs_worktree_")) return "ocs-worktree";
+  if (name.startsWith("ocs_session_") || name === "ocs_delegate" || name === "ocs_agent_list") return "ocs-session";
+  if (name.startsWith("ocs_")) return "ocs-server";
+  if (name.startsWith("file_")) return "file";
+  if (name.startsWith("git_")) return "git";
+  if (name.startsWith("terminal_") || name.startsWith("command_")) return "terminal";
+  if (name.startsWith("archive_") || name.startsWith("json_")) return "data";
+  if (name.startsWith("http_") || name.startsWith("network_")) return "network";
+  return source || "other";
+}
+
 const COMPACT_META_TOOLS = [
   {
     name: "tool_search",
     description:
-      "Search all available WinHelm Core and bridged MCP tools (oc_*, ocs_*, browse_*, fastsh_*) by keyword or source without loading all schemas. Call tool_describe for full inputSchema, then tool_call to execute.",
+      "Search all available WinHelm Core and bridged MCP tools (oc_*, ocs_*, browse_*, fastsh_*) by keyword, source, category, or readOnly flag without loading all schemas. Call tool_describe for full inputSchema, then tool_call to execute.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Case-insensitive keyword(s) matching tool name or description (omit to list all)." },
-        source: { type: "string", description: "Optional filter: 'core' or a bridge name (e.g. 'opencode-tools', 'opencode-serve', 'fastsh', 'browse')." },
+        query: { type: "string", description: "Case-insensitive keyword(s) matching tool name, description, category, or tags (omit to list all)." },
+        source: { type: "string", description: "Optional filter: 'core' or a bridge name ('opencode-tools', 'opencode-serve', 'fastsh', 'browse')." },
+        category: { type: "string", description: "Optional filter: 'file', 'system', 'terminal', 'data', 'desktop', 'winhelm', 'git', 'network', 'ocs-session', 'ocs-pty', 'ocs-worktree', 'ocs-server'." },
+        readOnly: { type: "boolean", description: "Optional filter: true for read-only tools only, false for mutating tools only." },
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Max results to return (default: 25)." },
       },
     },
@@ -286,22 +356,36 @@ function handleCompactMetaTool(parsedBody, cfg) {
     const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
     const terms = query ? query.split(/\s+/).filter(Boolean) : [];
     const sourceFilter = typeof args.source === "string" ? args.source.trim().toLowerCase() : "";
+    const categoryFilter = typeof args.category === "string" ? args.category.trim().toLowerCase() : "";
+    const readOnlyFilter = typeof args.readOnly === "boolean" ? args.readOnly : null;
     const limit = Math.min(Math.max(Number.isInteger(args.limit) ? args.limit : 25, 1), 100);
     const catalog = getCombinedAllowedCatalog(cfg);
-    const matches = catalog.filter(({ source, tool }) => {
+    const categories = {};
+    const enriched = catalog.map(({ source, tool }) => {
+      const category = resolveToolCategory(tool.name, source);
+      const readOnly = Boolean(tool.annotations?.readOnlyHint);
+      categories[category] = (categories[category] || 0) + 1;
+      return { source, category, readOnly, tool };
+    });
+    const matches = enriched.filter(({ source, category, readOnly, tool }) => {
       if (sourceFilter && source.toLowerCase() !== sourceFilter) return false;
+      if (categoryFilter && category.toLowerCase() !== categoryFilter) return false;
+      if (readOnlyFilter !== null && readOnly !== readOnlyFilter) return false;
       if (terms.length === 0) return true;
-      const hay = `${tool.name} ${tool.description ?? ""} ${source}`.toLowerCase();
+      const tags = TOOL_TAGS[tool.name] || "";
+      const hay = `${tool.name} ${tool.description ?? ""} ${source} ${category} ${tags}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
     const payload = {
       totalAvailable: catalog.length,
       matched: matches.length,
       returned: Math.min(matches.length, limit),
-      tools: matches.slice(0, limit).map(({ source, tool }) => ({
+      categories,
+      tools: matches.slice(0, limit).map(({ source, category, readOnly, tool }) => ({
         name: tool.name,
         source,
-        readOnly: Boolean(tool.annotations?.readOnlyHint),
+        category,
+        readOnly,
         description: String(tool.description ?? "").slice(0, 140),
       })),
     };
