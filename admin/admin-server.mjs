@@ -692,8 +692,19 @@ async function buildSetup() {
     } catch { }
   }
 
+  const primaryUrl = cfg.baseUrl || (cfg.oauth?.authority ? `${cfg.oauth.authority}/mcp` : "");
+  const serverUrls = [];
+  for (const candidate of [
+    primaryUrl,
+    ...(cfg.oauth?.authority ? [`${cfg.oauth.authority}/mcp`] : []),
+    ...(Array.isArray(cfg.oauth?.authorities) ? cfg.oauth.authorities.map((a) => `${a}/mcp`) : []),
+  ]) {
+    if (candidate && !serverUrls.includes(candidate)) serverUrls.push(candidate);
+  }
+
   return {
-    serverUrl: cfg.baseUrl || (cfg.oauth?.authority ? `${cfg.oauth.authority}/mcp` : ""),
+    serverUrl: primaryUrl,
+    serverUrls,
     versions: {
       gateway: GATEWAY_VERSION || null,
       core: coreVersion,
@@ -830,8 +841,10 @@ async function handleApi(req, res, url) {
       args = [OAUTH_SETUP, "--copy-invite", String(alias)];
     } else if (what === "server-url") {
       const setup = await buildSetup();
-      const clip = await copyText(setup.serverUrl);
-      return json(res, 200, { ok: clip.ok, what, clipboard: clip.detail });
+      const requested = typeof body?.url === "string" ? body.url : "";
+      const targetUrl = requested && (setup.serverUrls ?? []).includes(requested) ? requested : setup.serverUrl;
+      const clip = await copyText(targetUrl);
+      return json(res, 200, { ok: clip.ok, what, url: targetUrl, clipboard: clip.detail });
     } else if (what === "winhelm-token") {
       const cfg = await loadConfig();
       const token = getUpstreamAuthToken(cfg);

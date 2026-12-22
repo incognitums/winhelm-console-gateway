@@ -1104,15 +1104,17 @@ async function loadSetup() {
       ? `${s.upstreamTokenMasked} (${s.upstreamTokenSource === 'config' ? t('กำหนดใน config', 'set in config') : s.upstreamTokenSource === 'file' ? '~/.winhelm/auth-token' : 'env'})`
       : t('(ไม่พบ Token — กด "ซิงค์อัตโนมัติ" หรือ "แก้ไข")', '(Token missing — click "Auto Sync" or "Edit")');
 
+    const extraUrls = (Array.isArray(s.serverUrls) ? s.serverUrls : []).filter((u) => u && u !== s.serverUrl);
     const rows = [
-      ['MCP Server URL', s.serverUrl, 'server-url', true],
-      ['Client ID', s.clientId ?? t('(ยังไม่มี)', '(none)'), 'client-id', Boolean(s.clientId)],
-      ['Client secret', s.clientSecretAvailable ? '•••••••• (DPAPI)' : t('(ยังไม่มี)', '(none)'), 'secret', s.clientSecretAvailable],
-      ['Invite Code', s.usableInviteAlias ?? t('(ยังไม่มี)', '(none)'), 'invite', Boolean(s.usableInviteAlias)],
-      ['WinHelm Bearer Token', tokenDisplay, 'upstream-token', s.hasUpstreamToken],
+      ['MCP Server URL', s.serverUrl, 'server-url', true, s.serverUrl],
+      ...extraUrls.map((u) => [t('MCP Server URL (สำรอง)', 'MCP Server URL (Backup)'), u, 'server-url-alt', true, u]),
+      ['Client ID', s.clientId ?? t('(ยังไม่มี)', '(none)'), 'client-id', Boolean(s.clientId), null],
+      ['Client secret', s.clientSecretAvailable ? '•••••••• (DPAPI)' : t('(ยังไม่มี)', '(none)'), 'secret', s.clientSecretAvailable, null],
+      ['Invite Code', s.usableInviteAlias ?? t('(ยังไม่มี)', '(none)'), 'invite', Boolean(s.usableInviteAlias), null],
+      ['WinHelm Bearer Token', tokenDisplay, 'upstream-token', s.hasUpstreamToken, null],
     ];
 
-    el('setupFields').innerHTML = rows.map(([k, v, what, enabled]) => `
+    el('setupFields').innerHTML = rows.map(([k, v, what, enabled, copyUrl]) => `
       <div class="kv-row">
         <div class="kv-info">
           <span class="kv-key">${k}</span>
@@ -1130,7 +1132,7 @@ async function loadSetup() {
             <button class="btn-xs" id="act-edit-token">${t('✏️ แก้ไข', '✏️ Edit')}</button>
             ${s.upstreamTokenSource === 'config' ? `<button class="btn-xs danger-outline" id="act-clear-token">${t('🗑️ ล้าง', '🗑️ Clear')}</button>` : ''}
           ` : ''}
-          <button class="btn-xs" data-copy="${what}" ${enabled ? '' : 'disabled'}>${t('📋 คัดลอก', '📋 Copy')}</button>
+          <button class="btn-xs" data-copy="${what === 'server-url-alt' ? 'server-url' : what}" ${copyUrl ? `data-url="${esc(copyUrl)}"` : ''} ${enabled ? '' : 'disabled'}>${t('📋 คัดลอก', '📋 Copy')}</button>
         </div>
       </div>`).join('');
 
@@ -1224,7 +1226,9 @@ async function loadSetup() {
     el('setupFields').querySelectorAll('button[data-copy]').forEach((b) => {
       b.onclick = async () => {
         try {
-          const r = await api('/api/copy', { method: 'POST', body: JSON.stringify({ what: b.dataset.copy }) });
+          const payload = { what: b.dataset.copy };
+          if (b.dataset.url) payload.url = b.dataset.url;
+          const r = await api('/api/copy', { method: 'POST', body: JSON.stringify(payload) });
           show(r.ok ? 'ok' : 'warn', r.ok ? `คัดลอก "${b.dataset.copy}" ลง Clipboard แล้ว` : 'คัดลอกไม่สำเร็จ');
         } catch (err) { show('err', err.message); }
       };

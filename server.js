@@ -58,6 +58,13 @@ function loadConfig() {
     if (!/^https:\/\/[^/]+$/.test(cfg.oauth.authority)) {
       throw new Error("config.json oauth.authority must be https://<host> with no trailing slash");
     }
+    if (Array.isArray(cfg.oauth.authorities)) {
+      for (const extra of cfg.oauth.authorities) {
+        if (typeof extra !== "string" || !/^https:\/\/[^/]+$/.test(extra)) {
+          throw new Error("config.json oauth.authorities entries must be https://<host> with no trailing slash");
+        }
+      }
+    }
   }
   if (!("tokenSha256" in cfg)) {
     if (!oauthEnabled) throw new Error('config.json missing "tokenSha256"');
@@ -831,10 +838,11 @@ async function main() {
     oauth = createOAuthLayer({
       store: new RegistrationStore({ storePath }),
       authority: cfg.oauth.authority,
+      authorities: cfg.oauth.authorities,
       clientIds: cfg.oauth.clientIds,
       getClientIds: () => getFreshConfig().oauth?.clientIds ?? [],
     });
-    console.log(`oauth      : enabled, authority=${cfg.oauth.authority}, clients=${cfg.oauth.clientIds.join(",")}`);
+    console.log(`oauth      : enabled, authority=${cfg.oauth.authority}, allowed=${oauth.allowedAuthorities.join(",")}, clients=${cfg.oauth.clientIds.join(",")}`);
     console.log(`oauth store: ${storePath}`);
   } else {
     console.log("oauth      : disabled (query token only)");
@@ -897,7 +905,7 @@ async function main() {
     let authorized = false;
     let authMode = "none";
     if (oauth && bearerValue) {
-      const grant = await oauth.authenticateBearer(bearerValue);
+      const grant = await oauth.authenticateBearer(bearerValue, req);
       if (grant) {
         authorized = true;
         authMode = "oauth";
@@ -922,8 +930,9 @@ async function main() {
         return;
       }
       const challenge = oauth
-        ? `Bearer realm="winhelm", resource_metadata="${cfg.oauth.authority}/.well-known/oauth-protected-resource"`
+        ? `Bearer realm="winhelm", resource_metadata="${oauth.resolveAuthority(req)}/.well-known/oauth-protected-resource"`
         : 'Bearer realm="winhelm"';
+      console.log(`${new Date().toISOString()} ${safeLog(ip)} ${safeLog(req.method)} ${safeLog(url.pathname)} 401 UNAUTHORIZED hasAuth=${Boolean(req.headers.authorization)}`);
       res.writeHead(401, { "content-type": "application/json", "www-authenticate": challenge });
       res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32001, message: "UNAUTHORIZED" }, id: null }));
       return;

@@ -87,11 +87,25 @@ function redirectWithError(res, { redirectUri, error, description, state }) {
  *        exist in the store; the store is the authority for its secret and redirect list.
  * @param {string} [options.clientId]  Legacy single-client form, kept for compatibility.
  */
-export function createOAuthLayer({ store, authority, clientIds, clientId, getClientIds }) {
+export function createOAuthLayer({ store, authority, authorities, clientIds, clientId, getClientIds }) {
   if (!store) throw new Error("store required");
   if (typeof authority !== "string" || !/^https:\/\/[^/]+$/.test(authority)) {
     throw new Error("authority must be https://<host> with no trailing slash");
   }
+  const allowedAuthorities = [authority];
+  for (const extra of Array.isArray(authorities) ? authorities : []) {
+    if (typeof extra !== "string" || !/^https:\/\/[^/]+$/.test(extra)) {
+      throw new Error("authorities entries must be https://<host> with no trailing slash");
+    }
+    if (!allowedAuthorities.includes(extra)) allowedAuthorities.push(extra);
+  }
+  const allowedAuthoritySet = new Set(allowedAuthorities);
+  const resolveAuthority = (req) => {
+    const rawHost = req?.headers?.["x-forwarded-host"] ?? req?.headers?.host ?? "";
+    const host = String(Array.isArray(rawHost) ? rawHost[0] : rawHost).split(",")[0].trim().toLowerCase();
+    const candidate = host ? `https://${host}` : "";
+    return allowedAuthoritySet.has(candidate) ? candidate : authority;
+  };
   const initialIds = (Array.isArray(clientIds) && clientIds.length ? clientIds : [clientId])
     .filter((id) => typeof id === "string" && id.length > 0);
   if (initialIds.length === 0 && typeof getClientIds !== "function") {
@@ -106,10 +120,10 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
   const resource = `${authority}/mcp`;
   const issuer = authority;
 
-  const authorizationServerMetadata = () => ({
-    issuer,
-    authorization_endpoint: `${authority}/oauth/authorize`,
-    token_endpoint: `${authority}/oauth/token`,
+  const authorizationServerMetadata = (origin = authority) => ({
+    issuer: origin,
+    authorization_endpoint: `${origin}/oauth/authorize`,
+    token_endpoint: `${origin}/oauth/token`,
     // No registration_endpoint on purpose: this server admits exactly one
     // pre-provisioned static client, so advertising DCR would invite failures.
     response_types_supported: ["code"],
@@ -120,9 +134,9 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
     // Gemini's callback must not receive iss, so do not advertise that we send it.
   });
 
-  const protectedResourceMetadata = () => ({
-    resource,
-    authorization_servers: [issuer],
+  const protectedResourceMetadata = (origin = authority) => ({
+    resource: `${origin}/mcp`,
+    authorization_servers: [origin],
     scopes_supported: ["winhelm:mcp"],
     bearer_methods_supported: ["header"],
   });
@@ -220,7 +234,9 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
     const codeChallengeMethod = p.get("code_challenge_method");
     const state = p.get("state");
     const scope = p.get("scope") ?? "winhelm:mcp";
-    const requestedResource = p.get("resource") ?? resource;
+    const reqAuthority = resolveAuthority(req);
+    const reqResource = `${reqAuthority}/mcp`;
+    const requestedResource = p.get("resource") ?? reqResource;
 
     if (!isAdmitted(requestedClient)) {
       sendJson(res, 400, { error: "invalid_client", error_description: "unknown client_id" });
@@ -255,7 +271,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       redirectWithError(res, { redirectUri, error: "invalid_request", description: "state required", state });
       return true;
     }
-    if (requestedResource !== resource) {
+    if (requestedResource !== reqResource) {
       redirectWithError(res, { redirectUri, error: "invalid_target", description: "resource mismatch", state });
       return true;
     }
@@ -280,7 +296,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
         state,
         scope,
         resource: requestedResource,
-        authorizationAuthority: authority,
+        authorizationAuthority: reqAuthority,
         browserSessionHash: sha256Hex(sessionId),
         csrfTokenHash: sha256Hex(csrfToken),
         adapterType: "GEMINI_STATIC_OAUTH_GRANT",
@@ -334,6 +350,8 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       sendJson(res, 405, { error: "invalid_request" }, { allow: "POST" });
       return true;
     }
+    const reqAuthority = resolveAuthority(req);
+    const reqResource = `${reqAuthority}/mcp`;
     const session = readSession(req);
     if (!session) {
       sendHtml(res, 400, renderTerminalPage({ title: "Session expired", message: "Reopen the connection from Gemini to continue." }));
@@ -365,7 +383,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
           intentId,
           browserSessionHash,
           csrfToken,
-          origin: authority,
+          origin: reqAuthority,
         });
       } catch (err) {
         sendHtml(res, Number.isInteger(err?.status) ? err.status : 400,
@@ -377,7 +395,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
           renderTerminalPage({ title: "Authorization rejected", message: formatRejectedMessage(confirm?.code) }));
         return true;
       }
-      return finishCodeIssuance(res, confirm);
+      return finishCodeIssuance(res, confirm, reqAuthority);
     }
 
     const inviteCredential = String(form.get("invite") ?? "").trim();
@@ -388,7 +406,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
         intentId,
         browserSessionHash,
         csrfToken,
-        origin: authority,
+        origin: reqAuthority,
         inviteCredential,
         legacyTransport: false,
       });
@@ -400,7 +418,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       console.log(String(err?.stack ?? "").split("\n").slice(0,4).join(" | "));
       if (String(code).includes("BOOTSTRAP_SUPERSESSION_CONFIRMATION_REQUIRED")) {
         const page = renderSupersessionPage({
-          intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
+          intent: { bootstrap_intent_id: intentId, resource: reqResource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
         });
@@ -416,7 +434,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
           : null);
       if (retryMsg) {
         const page = renderBootstrapPage({
-          intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
+          intent: { bootstrap_intent_id: intentId, resource: reqResource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
           errorMessage: retryMsg,
@@ -437,7 +455,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       // dead end, exactly as the reviewed R7 flow does.
       if (result?.code === "BOOTSTRAP_SUPERSESSION_CONFIRMATION_REQUIRED") {
         const page = renderSupersessionPage({
-          intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
+          intent: { bootstrap_intent_id: intentId, resource: reqResource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
         });
@@ -453,7 +471,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
           : null);
       if (retryMsg) {
         const page = renderBootstrapPage({
-          intent: { bootstrap_intent_id: intentId, resource, scope: "winhelm:mcp" },
+          intent: { bootstrap_intent_id: intentId, resource: reqResource, scope: "winhelm:mcp" },
           csrfToken: session.csrfToken,
           clientName: "WinHelm",
           errorMessage: retryMsg,
@@ -468,7 +486,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       return true;
     }
 
-    return finishCodeIssuance(res, result);
+    return finishCodeIssuance(res, result, reqAuthority);
   }
 
   function escapeHtmlAttribute(value) {
@@ -483,7 +501,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
   // Gemini cannot follow a bare 302 out of the popup it opens, so the reviewed R7 flow
   // returns an HTML handoff page and the user clicks through. Sending 302 here silently
   // strands the flow: the code is issued but Gemini never redeems it.
-  async function finishCodeIssuance(res, result) {
+  async function finishCodeIssuance(res, result, origin = issuer) {
     const usedClientId = result?.authTransaction?.client_id
       ?? result?.intent?.client_id
       ?? result?.client_id
@@ -504,7 +522,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
     const target = new URL(redirectUri);
     target.searchParams.set("code", code);
     if (typeof state === "string" && state.length) target.searchParams.set("state", state);
-    if (!client?.omit_iss) target.searchParams.set("iss", issuer);
+    if (!client?.omit_iss) target.searchParams.set("iss", result?.intent?.authorization_authority ?? origin);
 
     const isHtmlHandoffCallback =
       target.hostname === "oauth-redirect.googleusercontent.com" ||
@@ -545,6 +563,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       sendJson(res, 405, { error: "invalid_request" }, { allow: "POST" });
       return true;
     }
+    const reqResource = `${resolveAuthority(req)}/mcp`;
     let form;
     try {
       form = await readForm(req);
@@ -591,7 +610,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
           clientId: clientIdParam,
           redirectUri: form.get("redirect_uri") ?? "",
           codeVerifier: form.get("code_verifier") ?? "",
-          resource: form.get("resource") ?? resource,
+          resource: form.get("resource") ?? reqResource,
           clientAuthenticated: true,
         });
         sendJson(res, 200, tokens);
@@ -600,7 +619,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
       if (grantType === "refresh_token") {
         const tokens = await store.refreshTokensPathwayA({
           refreshToken: form.get("refresh_token") ?? "",
-          resource: form.get("resource") ?? resource,
+          resource: form.get("resource") ?? reqResource,
           clientId: clientIdParam,
           clientAuthenticated: true,
         });
@@ -639,11 +658,11 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
     const path = url.pathname;
 
     if (path === "/.well-known/oauth-authorization-server") {
-      sendJson(res, 200, authorizationServerMetadata());
+      sendJson(res, 200, authorizationServerMetadata(resolveAuthority(req)));
       return true;
     }
     if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {
-      sendJson(res, 200, protectedResourceMetadata());
+      sendJson(res, 200, protectedResourceMetadata(resolveAuthority(req)));
       return true;
     }
     if (path.startsWith("/.well-known/")) {
@@ -683,10 +702,11 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
   /**
    * Validate an MCP bearer token. Returns the grant context or null.
    */
-  async function authenticateBearer(token) {
+  async function authenticateBearer(token, req) {
     if (typeof token !== "string" || !token) return null;
     try {
-      const auth = await store.authenticateOAuthAccessToken({ accessToken: token, expectedResource: resource });
+      const expectedResource = req ? `${resolveAuthority(req)}/mcp` : resource;
+      const auth = await store.authenticateOAuthAccessToken({ accessToken: token, expectedResource });
       if (auth?.grant?.oauth_grant_id && typeof store.touchOAuthGrantUsed === "function") {
         await store.touchOAuthGrantUsed(auth.grant.oauth_grant_id).catch(() => {});
       }
@@ -696,7 +716,7 @@ export function createOAuthLayer({ store, authority, clientIds, clientId, getCli
     }
   }
 
-  return { handle, authenticateBearer, resource, issuer, authorizationServerMetadata, protectedResourceMetadata };
+  return { handle, authenticateBearer, resolveAuthority, allowedAuthorities, resource, issuer, authorizationServerMetadata, protectedResourceMetadata };
 }
 
 export { SESSION_COOKIE };
