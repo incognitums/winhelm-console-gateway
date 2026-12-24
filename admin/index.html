@@ -62,6 +62,40 @@
     --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.3);
     --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
   }
+  :root[data-theme="rust"] {
+    --bg: #0e0e10;
+    --sidebar: #131316;
+    --card: #161619;
+    --card-2: #1d1d21;
+    --ink: #f4f4f6;
+    --ink-2: #d4d4d8;
+    --muted: #8b8b94;
+    --line: #27272c;
+    --line-strong: #3a3a42;
+    --accent: #ea6a1a;
+    --accent-hover: #f97316;
+    --accent-soft: rgba(234, 106, 26, 0.14);
+    --ok: #22c55e;
+    --ok-soft: rgba(34, 197, 94, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --deny: #ef4444;
+    --deny-soft: rgba(239, 68, 68, 0.14);
+    --code: #111114;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.65);
+  }
+  :root[data-theme="rust"] .nav-item.active {
+    background: #1f1f24;
+    color: var(--ink);
+    border-color: #2f2f36;
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  :root[data-theme="rust"] .kv-val a,
+  :root[data-theme="rust"] code {
+    color: #fb923c;
+  }
 
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -554,7 +588,7 @@
     </div>
     <button id="btn-start-all" class="success" style="width:100%" data-i18n="btn.startAll">🚀 เริ่มระบบทั้งหมด</button>
     <div style="display:flex;gap:6px">
-      <button id="theme" style="flex:1" data-i18n="btn.theme">🌓 สลับธีม</button>
+      <button id="theme" style="flex:1">🌓 Theme</button>
       <button id="lang-toggle" style="flex:1">🌐 ไทย / EN</button>
     </div>
   </div>
@@ -1803,9 +1837,18 @@ el('restart').onclick = async () => {
   } catch (err) { show('err', err.message); }
 };
 
+const THEME_ORDER = ['dark', 'rust', 'light'];
+const THEME_LABELS = { dark: '🌙 Dark', rust: '🔥 Rust', light: '☀️ Light' };
+function syncThemeBtn() {
+  const cur = document.documentElement.dataset.theme || 'dark';
+  if (el('theme')) el('theme').textContent = THEME_LABELS[cur] || '🌓 Theme';
+}
+syncThemeBtn();
 el('theme').onclick = () => {
-  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  const cur = document.documentElement.dataset.theme || 'dark';
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
   document.documentElement.dataset.theme = next;
+  syncThemeBtn();
   try { localStorage.setItem('winhelm-theme', next); } catch {}
 };
 
