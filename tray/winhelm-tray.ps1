@@ -189,7 +189,33 @@ function Stop-Core {
     "Stopping WinHelm Core..."
 }
 
+function Get-AutoHealConfig {
+    try {
+        if (Test-Path -LiteralPath $script:Paths.GatewayConfig) {
+            $cfg = Get-Content -LiteralPath $script:Paths.GatewayConfig -Raw | ConvertFrom-Json
+            if ($null -ne $cfg.autoHeal) { return [bool]$cfg.autoHeal }
+        }
+    } catch { }
+    return $true
+}
+
+function Set-AutoHealConfig([bool]$Enabled) {
+    try {
+        if (Test-Path -LiteralPath $script:Paths.GatewayConfig) {
+            $cfg = Get-Content -LiteralPath $script:Paths.GatewayConfig -Raw | ConvertFrom-Json
+            $cfg | Add-Member -NotePropertyName autoHeal -NotePropertyValue $Enabled -Force
+            Set-Content -LiteralPath $script:Paths.GatewayConfig -Value ($cfg | ConvertTo-Json -Depth 12) -Encoding utf8
+        }
+    } catch { }
+}
+
+$script:AutoHealEnabled = Get-AutoHealConfig
+$script:ManualStopGateway = $false
+$script:ManualStopBridges = $false
+$script:LastAutoHealAt = [datetime]::MinValue
+
 function Start-Gateway {
+    $script:ManualStopGateway = $false
     $existing = Test-GatewayProcess
     if ($existing) { return 'Gateway already running' }
     Start-Process -FilePath 'powershell.exe' `
@@ -200,6 +226,7 @@ function Start-Gateway {
 }
 
 function Stop-Gateway {
+    $script:ManualStopGateway = $true
     $p = Test-GatewayProcess
     if (-not $p) { return 'Gateway not running' }
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -226,6 +253,7 @@ function Test-BridgesProcess {
 }
 
 function Start-Bridges {
+    $script:ManualStopBridges = $false
     $bridges = Get-ConfiguredBridges
     if ($bridges.Count -eq 0) { return '' }
     if (Test-BridgesProcess) { return 'Bridges already running' }
@@ -238,6 +266,7 @@ function Start-Bridges {
 }
 
 function Stop-Bridges {
+    $script:ManualStopBridges = $true
     $p = Test-BridgesProcess
     if (-not $p) { return '' }
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -284,6 +313,8 @@ function Restart-AllServices {
     $wasPublicOn = $null -ne (Test-IngressProcess)
     if ($wasPublicOn) { Stop-Public | Out-Null }
     Stop-AllServices | Out-Null
+    $script:ManualStopGateway = $false
+    $script:ManualStopBridges = $false
     $script:PendingAllRestart = Get-Date
     $script:ReArmPublicAfterAll = $wasPublicOn
     "Restarting all services..."
@@ -661,6 +692,17 @@ $script:MiRestartAll = New-Object System.Windows.Forms.ToolStripMenuItem '🔄 R
 $script:MiRestartAll.Add_Click({ Invoke-Action (Restart-AllServices) })
 [void]$script:Menu.Items.Add($script:MiRestartAll)
 
+$script:MiAutoHeal = New-Object System.Windows.Forms.ToolStripMenuItem '🛡️ Auto-Restart Watchdog'
+$script:MiAutoHeal.CheckOnClick = $true
+$script:MiAutoHeal.Checked = $script:AutoHealEnabled
+$script:MiAutoHeal.Add_Click({
+    $script:AutoHealEnabled = [bool]$script:MiAutoHeal.Checked
+    Set-AutoHealConfig $script:AutoHealEnabled
+    $status = if ($script:AutoHealEnabled) { 'ON' } else { 'OFF' }
+    Invoke-Action "Auto-Restart Watchdog: $status"
+})
+[void]$script:Menu.Items.Add($script:MiAutoHeal)
+
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
 $script:MiStartCore = New-Object System.Windows.Forms.ToolStripMenuItem '▶️ Start WinHelm Core (npm / 18790)'
@@ -906,6 +948,31 @@ function Update-Ui {
     if ($script:PendingPublicStart -and ((Get-Date) - $script:PendingPublicStart).TotalSeconds -ge 5) {
         $script:PendingPublicStart = $null
         Invoke-Action (Start-Public)
+    }
+
+    # Sync Watchdog toggle from config.json (keeps Web Console Services page and Tray in sync)
+    $cfgHeal = Get-AutoHealConfig
+    if ($cfgHeal -ne $script:AutoHealEnabled) {
+        $script:AutoHealEnabled = $cfgHeal
+        if ($script:MiAutoHeal) { $script:MiAutoHeal.Checked = $cfgHeal }
+    }
+
+    # Auto-restart Gateway / Bridges if they die unexpectedly (never fights manual Stop; 30s cooldown)
+    if ($script:AutoHealEnabled -and -not $script:PendingAllRestart -and (((Get-Date) - $script:LastAutoHealAt).TotalSeconds -ge 30)) {
+        $healed = @()
+        if (-not $script:ManualStopBridges -and ((Get-ConfiguredBridges).Count -gt 0) -and (-not (Test-BridgesProcess))) {
+            Start-Bridges | Out-Null
+            $healed += 'bridges'
+        }
+        if (-not $script:ManualStopGateway -and (-not $gw)) {
+            Start-Gateway | Out-Null
+            $healed += 'gateway'
+        }
+        if ($healed.Count -gt 0) {
+            $script:LastAutoHealAt = Get-Date
+            $healLog = Join-Path $script:Root 'tray-autoheal.log'
+            try { Add-Content -LiteralPath $healLog -Value ("$(Get-Date -Format o) auto-restarted: $($healed -join ', ')") -Encoding utf8 } catch { }
+        }
     }
     if ($script:PendingCoreRestartAt) {
         $shouldRestart = (((Get-Date) - $script:PendingCoreRestartAt).TotalSeconds -ge 15)

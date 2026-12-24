@@ -7,6 +7,28 @@ import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BRIDGES_ERR_LOG = path.join(__dirname, "bridges.stderr.log");
+const logBridgeLifecycle = (tag, detail) => {
+  try {
+    fs.appendFileSync(BRIDGES_ERR_LOG, `${new Date().toISOString()} [lifecycle:${tag}] pid=${process.pid} ${detail}\n`, "utf8");
+  } catch {}
+};
+process.on("uncaughtException", (err) => {
+  logBridgeLifecycle("uncaughtException", err?.stack ?? String(err));
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason) => {
+  logBridgeLifecycle("unhandledRejection", reason instanceof Error ? (reason.stack ?? reason.message) : String(reason));
+});
+for (const sig of ["SIGTERM", "SIGINT", "SIGBREAK"]) {
+  process.on(sig, () => {
+    logBridgeLifecycle("signal", sig);
+    process.exit(0);
+  });
+}
+process.on("exit", (code) => {
+  if (code !== 0) logBridgeLifecycle("exit", `code=${code}`);
+});
 const CONFIG_PATH = path.join(__dirname, "config.json");
 const WINHELM_TOKEN_PATH = path.join(os.homedir(), ".winhelm", "auth-token");
 

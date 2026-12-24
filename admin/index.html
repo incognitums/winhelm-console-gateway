@@ -1873,6 +1873,17 @@ async function loadServices() {
       </div>
       <div class="kv-row">
         <div class="kv-info">
+          <span class="kv-key">${t('🛡️ Auto-Restart Watchdog (Gateway + Bridges)', '🛡️ Auto-Restart Watchdog (Gateway + Bridges)')}</span>
+          <span class="kv-val">${s.autoHeal?.enabled !== false ? t('✅ เปิดใช้งานอยู่ (ดึง Gateway/Bridges กลับอัตโนมัติเมื่อดับเอง)', '✅ Enabled (auto-restarts Gateway/Bridges on unexpected stop)') : t('⚪ ปิดอยู่', '⚪ Disabled')}</span>
+        </div>
+        <div class="kv-actions">
+          ${s.autoHeal?.enabled !== false
+            ? `<button class="btn-xs danger-outline" onclick="toggleAutoHeal(false)">${t('⏹️ ปิด Watchdog', '⏹️ Disable Watchdog')}</button>`
+            : `<button class="btn-xs primary" onclick="toggleAutoHeal(true)">${t('⚡ เปิด Watchdog', '⚡ Enable Watchdog')}</button>`}
+        </div>
+      </div>
+      <div class="kv-row">
+        <div class="kv-info">
           <span class="kv-key">Admin Console</span>
           <span class="kv-val">http://127.0.0.1:${s.admin.port} <span class="sub">(PID: ${s.admin.pid})</span></span>
         </div>
@@ -1982,6 +1993,16 @@ async function runOpenCodeUpdateAndTest() {
     show('err', 'Update & Test ไม่ผ่าน: ' + err.message);
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+async function toggleAutoHeal(enabled) {
+  try {
+    await api('/api/auto-heal', { method: 'POST', body: JSON.stringify({ enabled }) });
+    show('ok', enabled ? 'เปิด Auto-Restart Watchdog แล้ว' : 'ปิด Auto-Restart Watchdog แล้ว');
+    await loadServices();
+  } catch (err) {
+    show('err', 'ตั้งค่า Watchdog ไม่สำเร็จ: ' + err.message);
   }
 }
 

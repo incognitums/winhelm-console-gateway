@@ -8,7 +8,7 @@
 
 import http from "node:http";
 import { createHash, timingSafeEqual, randomBytes } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import os from "node:os";
@@ -30,6 +30,28 @@ function getUpstreamAuthToken() {
 }
 
 const DIR = import.meta.dirname;
+const GATEWAY_ERR_LOG = join(DIR, "gateway.stdout.log.err");
+const logLifecycle = (tag, detail) => {
+  try {
+    appendFileSync(GATEWAY_ERR_LOG, `${new Date().toISOString()} [lifecycle:${tag}] pid=${process.pid} ${detail}\n`, "utf8");
+  } catch {}
+};
+process.on("uncaughtException", (err) => {
+  logLifecycle("uncaughtException", err?.stack ?? String(err));
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason) => {
+  logLifecycle("unhandledRejection", reason instanceof Error ? (reason.stack ?? reason.message) : String(reason));
+});
+for (const sig of ["SIGTERM", "SIGINT", "SIGBREAK"]) {
+  process.on(sig, () => {
+    logLifecycle("signal", sig);
+    process.exit(0);
+  });
+}
+process.on("exit", (code) => {
+  if (code !== 0) logLifecycle("exit", `code=${code}`);
+});
 const configFlag = process.argv.indexOf("--config");
 const CONFIG_PATH = configFlag > -1 ? process.argv[configFlag + 1] : join(DIR, "config.json");
 const BODY_LIMIT = 8 * 1024 * 1024;

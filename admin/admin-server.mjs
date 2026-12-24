@@ -1468,6 +1468,7 @@ async function handleApi(req, res, url) {
       admin: { running: true, pid: process.pid, port: PORT },
       funnel: { configured: Boolean(cfg.oauth?.authority), active: funnelStatus.active, available: funnelStatus.available, authority: cfg.oauth?.authority ?? "", baseUrl: cfg.baseUrl ?? "" },
       startup: { enabled: existsSync(getStartupLinkPath()), path: getStartupLinkPath() },
+      autoHeal: { enabled: cfg.autoHeal !== false },
       bridges: bridgeStates,
     });
   }
@@ -1610,6 +1611,15 @@ async function handleApi(req, res, url) {
     });
     if (run.code !== 0) return json(res, 500, { ok: false, error: run.err || "failed to create startup shortcut" });
     return json(res, 200, { ok: true, enabled: true, path: lnkPath });
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auto-heal") {
+    const body = await readJsonBody(req);
+    const enabled = Boolean(body?.enabled);
+    const cfg = await loadConfig();
+    cfg.autoHeal = enabled;
+    await saveConfig(cfg);
+    return json(res, 200, { ok: true, enabled });
   }
 
   if (req.method === "POST" && url.pathname === "/api/gateway/stop") {
