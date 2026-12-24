@@ -88,6 +88,8 @@ function Test-GatewayProcess {
 
 $script:LastFunnelCheck = [datetime]::MinValue
 $script:CachedFunnelActive = $false
+$script:FunnelCheckState = [hashtable]::Synchronized(@{ Running = $false; Active = $false })
+$script:FunnelJob = $null
 function Test-IngressProcess {
     if ($script:Paths.IngressExe -and (Test-Path -LiteralPath $script:Paths.IngressExe)) {
         $p = Get-ProcInfo -PidFile $script:Paths.IngressPid
@@ -96,27 +98,64 @@ function Test-IngressProcess {
         if ($p.CommandLine -notmatch 'config\.json') { return $null }
         return $p
     }
-    if (((Get-Date) - $script:LastFunnelCheck).TotalSeconds -ge 6) {
+    if ($script:FunnelJob -and $script:FunnelJob.Handle.IsCompleted) {
+        try { $script:FunnelJob.PS.EndInvoke($script:FunnelJob.Handle) | Out-Null } catch { }
+        try { $script:FunnelJob.PS.Dispose() } catch { }
+        try { $script:FunnelJob.RS.Dispose() } catch { }
+        $script:FunnelJob = $null
+    }
+    $script:CachedFunnelActive = [bool]$script:FunnelCheckState.Active
+    if (-not $script:FunnelCheckState.Running -and (((Get-Date) - $script:LastFunnelCheck).TotalSeconds -ge 15)) {
         $script:LastFunnelCheck = Get-Date
-        $active = $false
+        $script:FunnelCheckState.Running = $true
         try {
-            if (Get-Command tailscale -ErrorAction SilentlyContinue) {
-                $raw = & tailscale funnel status --json 2>$null | Out-String
-                if ($raw -and ($raw | ConvertFrom-Json).AllowFunnel) { $active = $true }
-            }
-        } catch { }
-        $script:CachedFunnelActive = $active
+            $rs = [runspacefactory]::CreateRunspace()
+            $rs.Open()
+            $ps = [powershell]::Create()
+            $ps.Runspace = $rs
+            $null = $ps.AddScript({
+                param($State)
+                $active = $false
+                try {
+                    if (Get-Command tailscale -ErrorAction SilentlyContinue) {
+                        $raw = & tailscale funnel status --json 2>$null | Out-String
+                        if ($raw -and ($raw | ConvertFrom-Json).AllowFunnel) { $active = $true }
+                    }
+                } catch { }
+                $State.Active = $active
+                $State.Running = $false
+            }).AddArgument($script:FunnelCheckState)
+            $handle = $ps.BeginInvoke()
+            $script:FunnelJob = [pscustomobject]@{ RS = $rs; PS = $ps; Handle = $handle }
+        } catch {
+            $script:FunnelCheckState.Running = $false
+        }
     }
     if ($script:CachedFunnelActive) { return [pscustomobject]@{ Id = 'funnel'; Name = 'tailscale' } }
     return $null
 }
 
 function Get-PortState {
-    param([int] $Port)
-    $c = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
-    if (-not $c) { return $null }
-    $owning = ($c | Select-Object -First 1).OwningProcess
-    [pscustomobject]@{ Port = $Port; OwningProcess = $owning }
+    param([int] $Port, [switch] $WithPid)
+    if ($WithPid) {
+        $c = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+        if (-not $c) { return $null }
+        $owning = ($c | Select-Object -First 1).OwningProcess
+        return [pscustomobject]@{ Port = $Port; OwningProcess = $owning }
+    }
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(120, $false)) {
+            $client.EndConnect($ar)
+            return [pscustomobject]@{ Port = $Port; OwningProcess = 0 }
+        }
+        return $null
+    } catch {
+        return $null
+    } finally {
+        $client.Dispose()
+    }
 }
 
 # ---------------------------------------------------------------- actions
@@ -124,7 +163,7 @@ function Get-PortState {
 function Test-CoreProcess {
     $p = Get-ProcInfo -PidFile $script:Paths.CorePid
     if ($p) { return $p }
-    $conn = Get-PortState -Port 18790
+    $conn = Get-PortState -Port 18790 -WithPid
     if ($conn -and $conn.OwningProcess) {
         return [pscustomobject]@{ Id = $conn.OwningProcess; Name = 'node'; CommandLine = '' }
     }
@@ -436,7 +475,7 @@ function Invoke-Validation {
         }
     }
 
-    $gwPort = Get-PortState -Port ([int]$gw.listenPort)
+    $gwPort = Get-PortState -Port ([int]$gw.listenPort) -WithPid
     $gwProc = Test-GatewayProcess
     Add-Check 'gateway port free or ours' ((-not $gwPort) -or ($gwProc -and $gwPort.OwningProcess -eq $gwProc.Id)) `
         $(if ($gwPort) { "held by pid $($gwPort.OwningProcess)" } else { 'free' })
@@ -1234,7 +1273,7 @@ function Show-TrayApprovalDialog {
 }
 
 $script:Timer = New-Object System.Windows.Forms.Timer
-$script:Timer.Interval = 2000
+$script:Timer.Interval = 5000
 $script:Timer.Add_Tick({ Update-Ui })
 $script:Timer.Start()
 
