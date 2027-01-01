@@ -27,6 +27,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Single-instance guard for UI mode so WinHelm Tray never spawns duplicate icons
+$script:TrayMutex = $null
+if (-not $ValidateOnly -and -not $SelfTest) {
+    $createdNew = $false
+    $script:TrayMutex = New-Object System.Threading.Mutex($true, 'Local\WinHelmTrayPs1Mutex', [ref]$createdNew)
+    if (-not $createdNew) {
+        try { $script:TrayMutex.Dispose() } catch { }
+        exit 0
+    }
+}
+
 $script:Root = Split-Path -Parent $PSScriptRoot
 
 $script:Paths = @{
